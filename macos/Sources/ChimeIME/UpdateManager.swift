@@ -453,6 +453,28 @@ public final class ChimeUpdateManager: ObservableObject {
         }
     }
 
+    /// Returns a staging/backup directory on the same APFS volume (`~/Library/Application Support/Chime/.update-staging`)
+    /// strictly OUTSIDE `~/Library/Input Methods/` so LaunchServices never sees a second `.app`
+    /// bundle during hot-swap (`GitHub #111`).
+    public nonisolated static func updateStagingDirectory(
+        appSupportBase: URL? = nil
+    ) -> URL {
+        let base = appSupportBase
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("Chime/.update-staging", isDirectory: true)
+    }
+
+    private nonisolated static func readBundleShortVersion(at bundleURL: URL) -> String? {
+        let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+        else {
+            return nil
+        }
+        return plist["CFBundleShortVersionString"] as? String
+    }
+
     private func performUserSpaceZipUpdate(manifest: ChimeReleaseManifest, targetBundleURL: URL) async {
         let ver = manifest.version
         let hasDecoupledNeural = migrateBundledNeuralIfNeeded(targetBundleURL: targetBundleURL, manifest: manifest)
@@ -527,7 +549,12 @@ public final class ChimeUpdateManager: ObservableObject {
             }
 
             statusMessage = "校验通过，正在无缝热替换并重启输入法…"
-            let backupURL = targetBundleURL.deletingLastPathComponent()
+            // Stage old bundle strictly OUTSIDE `~/Library/Input Methods/` (same APFS volume) so
+            // macOS LaunchServices / `imklaunchagent` never observes two `Chime.app` bundles at
+            // once (`GitHub #111`).
+            let stagingDir = Self.updateStagingDirectory()
+            try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+            let backupURL = stagingDir
                 .appendingPathComponent("Chime.app.old-\(ProcessInfo.processInfo.processIdentifier)")
             try? FileManager.default.removeItem(at: backupURL)
             if FileManager.default.fileExists(atPath: targetBundleURL.path) {
@@ -535,9 +562,20 @@ public final class ChimeUpdateManager: ObservableObject {
             }
             do {
                 try FileManager.default.moveItem(at: newAppURL, to: targetBundleURL)
+                guard Self.readBundleShortVersion(at: targetBundleURL) == ver else {
+                    throw NSError(
+                        domain: "ChimeUpdater",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "替换后版本校验失败，已自动回滚到旧版本。"]
+                    )
+                }
             } catch {
-                // Roll back atomically if moving into target failed
-                try? FileManager.default.moveItem(at: backupURL, to: targetBundleURL)
+                // Roll back atomically and NEVER touch TIS registration if bundle swap failed.
+                try? FileManager.default.removeItem(at: targetBundleURL)
+                if FileManager.default.fileExists(atPath: backupURL.path) {
+                    try? FileManager.default.moveItem(at: backupURL, to: targetBundleURL)
+                }
+                UserDefaults.standard.removeObject(forKey: Self.lastPromptedVersionDefaultsKey)
                 throw error
             }
             try? FileManager.default.removeItem(at: backupURL)
@@ -553,6 +591,10 @@ public final class ChimeUpdateManager: ObservableObject {
             if FileManager.default.isExecutableFile(atPath: newBinPath) {
                 _ = Self.runProcess(newBinPath, ["--reregister", targetBundleURL.path])
             }
+
+            // Preserve active Chime input source across intentional restart so macOS does not leave
+            // the user stuck on Apple SCIM after upgrading (`GitHub #111`).
+            ChimeInputSourceRegistrar.markRestoreActiveSourceIfCurrentlySelected()
 
             // Restart ONLY Chime.app while keeping `imklaunchagent` alive so the living broker
             // immediately broadcasts Chime's new XPC endpoint to all already-open client apps
@@ -570,6 +612,7 @@ public final class ChimeUpdateManager: ObservableObject {
             exit(0)
         } catch {
             try? FileManager.default.removeItem(at: workDir)
+            UserDefaults.standard.removeObject(forKey: Self.lastPromptedVersionDefaultsKey)
             statusMessage = "更新失败：\(error.localizedDescription)"
         }
     }

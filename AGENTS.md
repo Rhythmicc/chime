@@ -13,6 +13,7 @@ Every release PR (before tagging or publishing a GitHub Release) **MUST** keep c
 - Bump `CFBundleShortVersionString` and increment `CFBundleVersion` in `macos/Resources/Info.plist`.
 - If the voice model pack changed, bump `VOICE_MODEL_VERSION` in `Makefile` and record the model provenance tag (`--model-tag <wave>-<quant>`) in its `manifest.json`.
 - Build release artifacts and regenerate `site/releases-manifest.json` (`make release-artifacts` + `make write-releases-manifest`), verifying `version`, `app_zip_*`, `voice_model_version`, `voice_pack_*`, `pkg_sha256`, and `zip_sha256`.
+- Regenerate `packaging/homebrew/Casks/chime.rb` (`make homebrew-cask`) and sync `Casks/chime.rb` in `tyrchen/homebrew-tap` immediately after publishing the GitHub Release.
 
 ### 2. GitHub Pages (`site/index.html`, `site/app.js`, `site/styles.css`, `site/releases-manifest.json`) (Always)
 - Keep all dynamic version pills, artifact URLs, byte sizes, and SHA-256 digests driven by `site/releases-manifest.json` (never hardcode stale tag URLs or old release versions).

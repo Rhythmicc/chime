@@ -36,19 +36,27 @@ LOG_FILE="/tmp/chime-install.log"
     fi
 
     # Detect whether Chime is ALREADY enabled for the active console user.
+    # Check BOTH macOS 15+ canonical `com.apple.inputsources.plist` AND legacy
+    # `com.apple.HIToolbox.plist` so upgrades on macOS 15+ never fall into the fresh-install
+    # dual-ledger registration path (`GitHub #111`).
     ALREADY_ENABLED=0
-    if [ -n "$USER_HOME" ] && /usr/bin/plutil -p "$USER_HOME/Library/Preferences/com.apple.HIToolbox.plist" 2>/dev/null | /usr/bin/grep -q "app.tyrchen.inputmethod.Chime"; then
-        ALREADY_ENABLED=1
+    if [ -n "$USER_HOME" ]; then
+        if /usr/bin/plutil -p "$USER_HOME/Library/Preferences/com.apple.inputsources.plist" 2>/dev/null | /usr/bin/grep -q "app.tyrchen.inputmethod.Chime" \
+           || /usr/bin/plutil -p "$USER_HOME/Library/Preferences/com.apple.HIToolbox.plist" 2>/dev/null | /usr/bin/grep -q "app.tyrchen.inputmethod.Chime"; then
+            ALREADY_ENABLED=1
+        fi
     fi
     echo "ALREADY_ENABLED=$ALREADY_ENABLED"
 
     # Atomically swap the new bundle onto disk FIRST (before stopping the old Chime process)
     # so macOS imklaunchagent can never race us and respawn the old binary!
+    # Keep OLD_BAK strictly OUTSIDE `~/Library/Input Methods/` so LaunchServices never observes
+    # two `Chime.app` bundles simultaneously (`GitHub #111`).
     if [ "$IS_USER_SPACE" -eq 1 ]; then
-        mkdir -p "$USER_HOME/Library/Input Methods" 2>&1 || true
-        chown "$CONSOLE_USER:staff" "$USER_HOME/Library/Input Methods" 2>&1 || true
+        mkdir -p "$USER_HOME/Library/Input Methods" "$USER_HOME/Library/Application Support/Chime/.install-staging" 2>&1 || true
+        chown "$CONSOLE_USER:staff" "$USER_HOME/Library/Input Methods" "$USER_HOME/Library/Application Support/Chime" "$USER_HOME/Library/Application Support/Chime/.install-staging" 2>&1 || true
 
-        OLD_BAK="$TARGET_APP.old.$$"
+        OLD_BAK="$USER_HOME/Library/Application Support/Chime/.install-staging/Chime.app.old.$$"
         rm -rf "$OLD_BAK" 2>&1 || true
         if [ -d "$TARGET_APP" ]; then
             /bin/mv "$TARGET_APP" "$OLD_BAK" 2>&1 || true

@@ -101,6 +101,7 @@ const I18N_EN = {
   "hero.dlPkg": "Download macOS Installer (.pkg)",
   "hero.dlZip": "Portable Chime.app (.zip)",
   "hero.dlZipSub": "Unzip into ~/Library/Input Methods",
+  "hero.brewLabel": "Or install via Homebrew:",
   "m.holdout": "Pinyin Solo / +481MB T2 Holdout",
   "m.voiceCer": "Deliver-75 Acc / Pro 1.7B ASCEND CER",
   "m.speedup": "Keystroke p50 / Offline Voice RTF",

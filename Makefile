@@ -383,12 +383,12 @@ release-notarize: macos-lite-bundle build-base-model-archive build-public-packs
 	@cat "$(RELEASE_DIR)/SHA256SUMS.txt"
 
 install-macos: macos-bundle
-	@mkdir -p "$(HOME)/Library/Input Methods"
-	@rm -rf "$(HOME)/Library/Input Methods/Chime.app.new" "$(HOME)/Library/Input Methods/Chime.app.old"
-	@COPYFILE_DISABLE=1 /usr/bin/ditto --norsrc --noextattr "$(APP_BUNDLE)" "$(HOME)/Library/Input Methods/Chime.app.new"
-	@if [ -d "$(HOME)/Library/Input Methods/Chime.app" ]; then mv "$(HOME)/Library/Input Methods/Chime.app" "$(HOME)/Library/Input Methods/Chime.app.old"; fi
-	@mv "$(HOME)/Library/Input Methods/Chime.app.new" "$(HOME)/Library/Input Methods/Chime.app"
-	@rm -rf "$(HOME)/Library/Input Methods/Chime.app.old"
+	@mkdir -p "$(HOME)/Library/Input Methods" "$(HOME)/Library/Application Support/Chime/.install-staging"
+	@rm -rf "$(HOME)/Library/Application Support/Chime/.install-staging/Chime.app.new" "$(HOME)/Library/Application Support/Chime/.install-staging/Chime.app.old"
+	@COPYFILE_DISABLE=1 /usr/bin/ditto --norsrc --noextattr "$(APP_BUNDLE)" "$(HOME)/Library/Application Support/Chime/.install-staging/Chime.app.new"
+	@if [ -d "$(HOME)/Library/Input Methods/Chime.app" ]; then mv "$(HOME)/Library/Input Methods/Chime.app" "$(HOME)/Library/Application Support/Chime/.install-staging/Chime.app.old"; fi
+	@mv "$(HOME)/Library/Application Support/Chime/.install-staging/Chime.app.new" "$(HOME)/Library/Input Methods/Chime.app"
+	@rm -rf "$(HOME)/Library/Application Support/Chime/.install-staging/Chime.app.old"
 	@-"$(LSREGISTER)" -f -R -trusted "$(HOME)/Library/Input Methods/Chime.app"
 	@-pkill -x Chime 2>/dev/null || true
 	@sleep 0.4

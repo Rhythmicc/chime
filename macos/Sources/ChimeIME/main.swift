@@ -100,6 +100,7 @@ enum ChimeInputSourceRegistrar {
         guard let parents = TISCreateInputSourceList(parentFilter, true)?.takeRetainedValue() as? [TISInputSource],
               let parent = parents.first,
               let modes = TISCreateInputSourceList(modeFilter, true)?.takeRetainedValue() as? [TISInputSource],
+              modes.count == 1,
               let mode = modes.first,
               isSourceEnabled(parent),
               isSourceEnabled(mode)
@@ -139,6 +140,164 @@ enum ChimeInputSourceRegistrar {
         return !isHealthy
     }
 
+    /// Pure policy helper (`GitHub #111`): never invoke `TISRegisterInputSource` on routine daemon
+    /// boots when TIS registration is already healthy — redundant registrations on macOS 15+ can
+    /// desynchronize `com.apple.inputsources.plist` and `com.apple.HIToolbox.plist`.
+    static func shouldReregisterOnDaemonLaunch(
+        isAlreadyRegisteredAndEnabled: Bool,
+        isHealthy: Bool
+    ) -> Bool {
+        isAlreadyRegisteredAndEnabled && !isHealthy
+    }
+
+    /// Pure ledger deduplication helper (`GitHub #111`): when macOS 15+'s canonical SIP-protected
+    /// `com.apple.inputsources.plist` already owns `bundleId`, removes stale duplicate `bundleId`
+    /// entries from legacy `com.apple.HIToolbox.plist` (`AppleEnabledInputSources`) so
+    /// `TextInputMenuAgent` renders exactly one `Chime 拼音` entry.
+    ///
+    /// Returns `nil` when no cleanup is needed (e.g. macOS 14 where `com.apple.inputsources.plist`
+    /// does not own Chime, or legacy ledger already has zero Chime entries).
+    static func sanitizeLegacyHIToolboxEnabledSources(
+        canonicalPlist: [String: Any]?,
+        legacyEnabledSources: [[String: Any]]?,
+        bundleId: String = ChimeInputSourceRegistrar.bundleId
+    ) -> [[String: Any]]? {
+        guard let canonical = canonicalPlist,
+              let thirdParty = canonical["AppleEnabledThirdPartyInputSources"] as? [[String: Any]],
+              thirdParty.contains(where: { ($0["Bundle ID"] as? String) == bundleId }),
+              let legacy = legacyEnabledSources
+        else {
+            return nil
+        }
+        let filtered = legacy.filter { ($0["Bundle ID"] as? String) != bundleId }
+        return filtered.count == legacy.count ? nil : filtered
+    }
+
+    /// Cleans stale duplicate Chime entries from legacy `com.apple.HIToolbox.plist` when macOS 15+
+    /// `com.apple.inputsources.plist` already owns Chime. Never writes to SIP-protected
+    /// `com.apple.inputsources.plist`. Returns `true` if a duplicate was removed.
+    @discardableResult
+    static func deduplicateLegacyHIToolboxLedgerIfCanonicalExists(
+        preferencesDir: URL? = nil
+    ) -> Bool {
+        let prefsDir = preferencesDir ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Preferences", isDirectory: true)
+        let canonicalURL = prefsDir.appendingPathComponent("com.apple.inputsources.plist")
+        guard let canonicalData = try? Data(contentsOf: canonicalURL),
+              let canonicalPlist = try? PropertyListSerialization.propertyList(
+                  from: canonicalData,
+                  options: [],
+                  format: nil
+              ) as? [String: Any]
+        else {
+            return false
+        }
+
+        let legacySources: [[String: Any]]? = if preferencesDir == nil {
+            CFPreferencesCopyAppValue("AppleEnabledInputSources" as CFString, "com.apple.HIToolbox" as CFString) as? [[String: Any]]
+        } else if let legacyData = try? Data(contentsOf: prefsDir.appendingPathComponent("com.apple.HIToolbox.plist")),
+                  let legacyPlist = try? PropertyListSerialization.propertyList(
+                      from: legacyData,
+                      options: [],
+                      format: nil
+                  ) as? [String: Any]
+        {
+            legacyPlist["AppleEnabledInputSources"] as? [[String: Any]]
+        } else {
+            nil
+        }
+
+        guard let cleaned = sanitizeLegacyHIToolboxEnabledSources(
+            canonicalPlist: canonicalPlist,
+            legacyEnabledSources: legacySources
+        ) else {
+            return false
+        }
+
+        if preferencesDir == nil {
+            CFPreferencesSetAppValue(
+                "AppleEnabledInputSources" as CFString,
+                cleaned as CFArray,
+                "com.apple.HIToolbox" as CFString
+            )
+            CFPreferencesAppSynchronize("com.apple.HIToolbox" as CFString)
+            NSLog("Chime: deduplicated stale com.apple.HIToolbox.plist entry (macOS 15 canonical ledger owns Chime)")
+        } else {
+            let legacyURL = prefsDir.appendingPathComponent("com.apple.HIToolbox.plist")
+            if let data = try? Data(contentsOf: legacyURL),
+               var plist = try? PropertyListSerialization.propertyList(
+                   from: data,
+                   options: .mutableContainersAndLeaves,
+                   format: nil
+               ) as? [String: Any]
+            {
+                plist["AppleEnabledInputSources"] = cleaned
+                if let out = try? PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0) {
+                    try? out.write(to: legacyURL, options: .atomic)
+                }
+            }
+        }
+        return true
+    }
+
+    static let restoreActiveSourceDefaultsKey = "chime.updater.restoreActiveSourceUntilEpoch"
+
+    static func isChimeCurrentlySelectedInputSource() -> Bool {
+        guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let idPtr = TISGetInputSourceProperty(current, kTISPropertyInputSourceID)
+        else {
+            return false
+        }
+        let currentId = Unmanaged<CFString>.fromOpaque(idPtr).takeUnretainedValue() as String
+        return currentId == canonicalModeId || currentId == bundleId
+    }
+
+    static func markRestoreActiveSourceIfCurrentlySelected(
+        now: TimeInterval = Date().timeIntervalSince1970,
+        ttlSeconds: TimeInterval = 30.0
+    ) {
+        guard isChimeCurrentlySelectedInputSource() else { return }
+        UserDefaults.standard.set(now + ttlSeconds, forKey: restoreActiveSourceDefaultsKey)
+        UserDefaults.standard.synchronize()
+    }
+
+    static func shouldRestoreActiveSource(
+        requestedUntilEpoch: TimeInterval,
+        now: TimeInterval,
+        isModeEnabled: Bool,
+        isAlreadySelected: Bool
+    ) -> Bool {
+        requestedUntilEpoch >= now && isModeEnabled && !isAlreadySelected
+    }
+
+    static func restoreActiveInputSourceIfRequested(now: TimeInterval = Date().timeIntervalSince1970) {
+        let defaults = UserDefaults.standard
+        let until = defaults.double(forKey: restoreActiveSourceDefaultsKey)
+        guard until > 0 else { return }
+        defaults.removeObject(forKey: restoreActiveSourceDefaultsKey)
+        defaults.synchronize()
+
+        let modeFilter = [kTISPropertyInputSourceID as String: canonicalModeId] as CFDictionary
+        guard let modes = TISCreateInputSourceList(modeFilter, true)?.takeRetainedValue() as? [TISInputSource],
+              let mode = modes.first
+        else {
+            return
+        }
+        guard shouldRestoreActiveSource(
+            requestedUntilEpoch: until,
+            now: now,
+            isModeEnabled: isSourceEnabled(mode),
+            isAlreadySelected: isChimeCurrentlySelectedInputSource()
+        ) else {
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            if isSourceEnabled(mode) && !isChimeCurrentlySelectedInputSource() {
+                _ = TISSelectInputSource(mode)
+            }
+        }
+    }
+
     @discardableResult
     static func registerBlockingCLI(bundleURL: URL, selectMode: Bool) -> Bool {
         for _ in 0..<15 {
@@ -154,6 +313,7 @@ enum ChimeInputSourceRegistrar {
     /// without calling `TISEnableInputSource` so macOS 15+ never displays an intrusive re-enable
     /// prompt during upgrades.
     static func reregisterMetadataOnly(bundleURL: URL) {
+        let deduped = deduplicateLegacyHIToolboxLedgerIfCanonicalExists()
         let regStatus = TISRegisterInputSource(bundleURL as CFURL)
         if regStatus != noErr {
             NSLog("Chime: TISRegisterInputSource (reregister) returned %d for %@", regStatus, bundleURL.path)
@@ -163,9 +323,24 @@ enum ChimeInputSourceRegistrar {
             object: nil,
             deliverImmediately: true
         )
+        if deduped {
+            let reload = Process()
+            reload.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            reload.arguments = ["TextInputMenuAgent"]
+            try? reload.run()
+        }
     }
 
     private static func isPresentInHIToolboxPreferences() -> Bool {
+        let canonicalURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Preferences/com.apple.inputsources.plist")
+        if let data = try? Data(contentsOf: canonicalURL),
+           let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+           let thirdParty = plist["AppleEnabledThirdPartyInputSources"] as? [[String: Any]],
+           thirdParty.contains(where: { ($0["Bundle ID"] as? String) == bundleId })
+        {
+            return true
+        }
         guard let domain = UserDefaults(suiteName: "com.apple.HIToolbox")?.dictionaryRepresentation() else {
             return false
         }
@@ -229,6 +404,7 @@ enum ChimeInputSourceRegistrar {
         prep.waitUntilExit()
 
         reregisterMetadataOnly(bundleURL: bundleURL)
+        markRestoreActiveSourceIfCurrentlySelected()
 
         let relaunch = Process()
         relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -246,9 +422,26 @@ enum ChimeInputSourceRegistrar {
     @MainActor
     static func scheduleDaemonRegistration(tryAutoEnable: Bool) {
         let bundleURL = Bundle.main.bundleURL
-        if isAlreadyRegisteredAndEnabled() {
-            // Self-heal stale TIS bundle metadata (path/inode/CFBundleVersion) silently after upgrades.
-            reregisterMetadataOnly(bundleURL: bundleURL)
+        let deduped = deduplicateLegacyHIToolboxLedgerIfCanonicalExists()
+        if deduped {
+            let reload = Process()
+            reload.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            reload.arguments = ["TextInputMenuAgent"]
+            try? reload.run()
+        }
+        let registeredAndEnabled = isAlreadyRegisteredAndEnabled()
+        let healthy = isHealthyRegisteredAndEnabled(bundleURL: bundleURL)
+        if registeredAndEnabled {
+            // Only refresh TIS metadata when unhealthy (stale path/icon/name or duplicate mode);
+            // skipping redundant `TISRegisterInputSource` calls on healthy boots prevents macOS 15
+            // dual-ledger desync (`GitHub #111`).
+            if shouldReregisterOnDaemonLaunch(
+                isAlreadyRegisteredAndEnabled: true,
+                isHealthy: healthy
+            ) {
+                reregisterMetadataOnly(bundleURL: bundleURL)
+            }
+            restoreActiveInputSourceIfRequested()
             return
         }
         _ = registerStep(bundleURL: bundleURL, tryAutoEnable: tryAutoEnable)

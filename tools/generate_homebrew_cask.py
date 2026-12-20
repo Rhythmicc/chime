@@ -32,6 +32,7 @@ def main() -> None:
     strategy :github_latest
   end
 
+  auto_updates true
   depends_on macos: ">= :sonoma"
   depends_on arch: :arm64
 
@@ -45,6 +46,13 @@ def main() -> None:
     "~/Library/Input Methods/Chime.app",
     "~/Library/Preferences/app.tyrchen.inputmethod.Chime.plist",
   ]
+
+  caveats <<~EOS
+    On first install, enable "Chime 拼音" in:
+      System Settings -> Keyboard -> Text Input -> Input Sources -> Edit -> + -> Chinese, Simplified
+    Subsequent updates are handled automatically in-app or via:
+      brew upgrade --cask tyrchen/tap/chime
+  EOS
 end
 '''
     OUT_CASK.parent.mkdir(parents=True, exist_ok=True)

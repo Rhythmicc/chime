@@ -895,4 +895,113 @@ final class ClientInputTests: XCTestCase {
         XCTAssertEqual(VoiceTriggerMode.resolve("toggle"), .toggle)
         XCTAssertEqual(VoiceTriggerMode.resolve("unknown"), .hold)
     }
+
+    func testIssue111RegistrationDeduplicationStagingAndActiveSourceRestore() throws {
+        let chimeId = ChimeInputSourceRegistrar.bundleId
+        let abcEntry: [String: Any] = [
+            "InputSourceKind": "Keyboard Layout",
+            "KeyboardLayout Name": "ABC"
+        ]
+        let scimEntry: [String: Any] = [
+            "Bundle ID": "com.apple.inputmethod.SCIM",
+            "InputSourceKind": "Keyboard Input Method"
+        ]
+        let chimeLegacyEntry: [String: Any] = [
+            "Bundle ID": chimeId,
+            "Input Mode": ChimeInputSourceRegistrar.canonicalModeId,
+            "InputSourceKind": "Input Mode"
+        ]
+        let canonicalWithChime: [String: Any] = [
+            "AppleEnabledThirdPartyInputSources": [
+                ["Bundle ID": chimeId, "Input Mode": ChimeInputSourceRegistrar.canonicalModeId, "InputSourceKind": "Input Mode"],
+                ["Bundle ID": chimeId, "InputSourceKind": "Keyboard Input Method"]
+            ]
+        ]
+
+        // 1. Exact repro (#111): macOS 15 canonical ledger owns Chime AND legacy HIToolbox ledger
+        //    also holds a duplicate Chime entry -> strip Chime from legacy while keeping ABC/SCIM.
+        let sanitized = ChimeInputSourceRegistrar.sanitizeLegacyHIToolboxEnabledSources(
+            canonicalPlist: canonicalWithChime,
+            legacyEnabledSources: [abcEntry, scimEntry, chimeLegacyEntry]
+        )
+        XCTAssertEqual(sanitized?.count, 2)
+        XCTAssertFalse(sanitized?.contains(where: { ($0["Bundle ID"] as? String) == chimeId }) ?? true)
+        XCTAssertTrue(sanitized?.contains(where: { ($0["Bundle ID"] as? String) == "com.apple.inputmethod.SCIM" }) ?? false)
+
+        // 2. Sibling policies: skip redundant TISRegisterInputSource on healthy boots, restore
+        //    active source within TTL after intentional restart, and stage updates outside Input Methods/.
+        XCTAssertFalse(ChimeInputSourceRegistrar.shouldReregisterOnDaemonLaunch(
+            isAlreadyRegisteredAndEnabled: true,
+            isHealthy: true
+        ))
+        XCTAssertTrue(ChimeInputSourceRegistrar.shouldReregisterOnDaemonLaunch(
+            isAlreadyRegisteredAndEnabled: true,
+            isHealthy: false
+        ))
+        XCTAssertFalse(ChimeInputSourceRegistrar.shouldReregisterOnDaemonLaunch(
+            isAlreadyRegisteredAndEnabled: false,
+            isHealthy: false
+        ))
+
+        XCTAssertTrue(ChimeInputSourceRegistrar.shouldRestoreActiveSource(
+            requestedUntilEpoch: 1030,
+            now: 1005,
+            isModeEnabled: true,
+            isAlreadySelected: false
+        ))
+        XCTAssertFalse(ChimeInputSourceRegistrar.shouldRestoreActiveSource(
+            requestedUntilEpoch: 999,
+            now: 1005,
+            isModeEnabled: true,
+            isAlreadySelected: false
+        ))
+        XCTAssertFalse(ChimeInputSourceRegistrar.shouldRestoreActiveSource(
+            requestedUntilEpoch: 1030,
+            now: 1005,
+            isModeEnabled: true,
+            isAlreadySelected: true
+        ))
+        let stagingDir = ChimeUpdateManager.updateStagingDirectory()
+        XCTAssertFalse(stagingDir.path.contains("/Input Methods/"))
+        XCTAssertTrue(stagingDir.path.contains("/Application Support/Chime/"))
+
+        // 3. Boundary counter-example (macOS 14): when canonical plist is absent or does NOT list
+        //    Chime, legacy HIToolbox ledger MUST stay completely untouched.
+        XCTAssertNil(ChimeInputSourceRegistrar.sanitizeLegacyHIToolboxEnabledSources(
+            canonicalPlist: nil,
+            legacyEnabledSources: [abcEntry, chimeLegacyEntry]
+        ))
+        XCTAssertNil(ChimeInputSourceRegistrar.sanitizeLegacyHIToolboxEnabledSources(
+            canonicalPlist: ["AppleEnabledThirdPartyInputSources": []],
+            legacyEnabledSources: [abcEntry, chimeLegacyEntry]
+        ))
+        XCTAssertNil(ChimeInputSourceRegistrar.sanitizeLegacyHIToolboxEnabledSources(
+            canonicalPlist: canonicalWithChime,
+            legacyEnabledSources: [abcEntry, scimEntry]
+        ))
+
+        // 4. Cross-layer binary plist round-trip on disk (idempotent second pass).
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chime-issue111-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let canonicalData = try PropertyListSerialization.data(fromPropertyList: canonicalWithChime, format: .binary, options: 0)
+        try canonicalData.write(to: tmp.appendingPathComponent("com.apple.inputsources.plist"))
+        let legacyPlist: [String: Any] = ["AppleEnabledInputSources": [abcEntry, chimeLegacyEntry, scimEntry]]
+        let legacyData = try PropertyListSerialization.data(fromPropertyList: legacyPlist, format: .binary, options: 0)
+        let legacyURL = tmp.appendingPathComponent("com.apple.HIToolbox.plist")
+        try legacyData.write(to: legacyURL)
+
+        XCTAssertTrue(ChimeInputSourceRegistrar.deduplicateLegacyHIToolboxLedgerIfCanonicalExists(preferencesDir: tmp))
+        XCTAssertFalse(ChimeInputSourceRegistrar.deduplicateLegacyHIToolboxLedgerIfCanonicalExists(preferencesDir: tmp))
+
+        let reloadedData = try Data(contentsOf: legacyURL)
+        let reloaded = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: reloadedData, options: [], format: nil) as? [String: Any]
+        )
+        let remaining = try XCTUnwrap(reloaded["AppleEnabledInputSources"] as? [[String: Any]])
+        XCTAssertEqual(remaining.count, 2)
+        XCTAssertFalse(remaining.contains(where: { ($0["Bundle ID"] as? String) == chimeId }))
+    }
 }

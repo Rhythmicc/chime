@@ -45,6 +45,21 @@
 
 系统要求：**macOS 14.0（Sonoma）/ macOS 15（Sequoia）/ macOS 26（Tahoe）及以上**，搭载 **Apple Silicon（`M1` / `M2` / `M3` / `M4` / `M5`）** 的 Mac。
 
+### 通过 Homebrew 一键安装（推荐）
+
+```bash
+brew install --cask tyrchen/tap/chime
+```
+
+更新与卸载：
+
+```bash
+brew upgrade --cask tyrchen/tap/chime
+brew uninstall --cask tyrchen/tap/chime
+```
+
+### 直接下载安装包
+
 | 发布产物 | 下载直链 | 体积 | 说明 |
 | :--- | :--- | ---: | :--- |
 | **macOS 全功能安装包（`.pkg`）** | [**`Chime-v0.43.0-macos-arm64.pkg`**](https://github.com/tyrchen/chime/releases/latest/download/Chime-macos-arm64.pkg) | `153 MB` | 内置 **全栈零 MLX 原生 Metal 3.1 引擎（`11 MB` 零 C++ 主二进制）** + `v0.30.0` BI-12L SNLM + **Liquid Glass 候选栏外观自定义 + 全拼单字母简拼 + Typeless 混合双模语音 + 异形词规范化 + 多编码个人词库导入加固** + 端侧夜间自进化飞轮 + Apple Notes/DOIT IMK 加固 + 蓝牙耳麦自恢复 + 长语音节能 + 三阶段正交语音管线（`entity_guard` / `numeric_guard`）+ `EAGLE-1L` + 智能标点头 + `78 KB` 增量流式因果神经 VAD v2（兼容 `M1–M5` / `macOS 14.0+`）；安装至 `~/Library/Input Methods/Chime.app`，此后升级走 **`13.7 MB` 瘦身差分包**，**无需密码/指纹、静默完成且自动同步更新已安装模型与卡带** |

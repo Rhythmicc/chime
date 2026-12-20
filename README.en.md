@@ -45,6 +45,21 @@ In **`v0.43.0`** (**Liquid Glass Candidate Panel Material/Corner-Radius/Padding 
 
 Requires **macOS 14.0 (Sonoma) / macOS 15 (Sequoia) / macOS 26 (Tahoe) or newer** on **Apple Silicon (`M1` / `M2` / `M3` / `M4` / `M5`)**.
 
+### Install via Homebrew (Recommended)
+
+```bash
+brew install --cask tyrchen/tap/chime
+```
+
+Upgrade / uninstall:
+
+```bash
+brew upgrade --cask tyrchen/tap/chime
+brew uninstall --cask tyrchen/tap/chime
+```
+
+### Direct Downloads
+
 | Artifact | Direct Download | Size | Notes |
 | :--- | :--- | ---: | :--- |
 | **macOS Full Installer (`.pkg`)** | [**`Chime-v0.43.0-macos-arm64.pkg`**](https://github.com/tyrchen/chime/releases/latest/download/Chime-macos-arm64.pkg) | `153 MB` | Bundles **Full-Stack Zero-MLX Native Metal 3.1 engine (`11 MB`, 0 C++ deps)** + `v0.30.0` BI-12L SNLM + **Liquid Glass Panel Controls + Full-Pinyin Lone-Initial Shortcuts + Typeless Dual-Mode Voice + Variant Normalization + Hardened Dict Import** + Nightly Flywheel + Apple Notes/DOIT IMK Hardening + Bluetooth HFP Mic Recovery + Long-Speech Thermal Pacing + 3-stage orthogonal voice pipeline (`entity_guard` / `numeric_guard`) + `EAGLE-1L` + SmartPunct + `78 KB` incremental streaming Causal Neural VAD v2 (`M1–M5` / `macOS 14.0+`); installs to `~/Library/Input Methods/Chime.app` for **passwordless `13.7 MB` slim future updates and automatic model/pack syncing** |
