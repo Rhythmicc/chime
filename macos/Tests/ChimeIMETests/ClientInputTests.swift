@@ -688,6 +688,177 @@ final class ClientInputTests: XCTestCase {
         XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_control", keyCode: 0x3B, flags: [], now: 17.50))
     }
 
+    func testCapsLockSingleTapCooldownTimestampDedupAndShiftRealCapsLock() {
+        var state = ChimeCapsLockToggleState()
+
+        // 1. Clean bare Caps Lock tap toggles language and clears hardware lock.
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [.capsLock],
+                eventTimestamp: 100.000,
+                now: 10.000,
+                hardwareLockState: true
+            ),
+            .toggleLanguageAndClearHardwareLock
+        )
+
+        // 2. Slow IMK duplicate arriving 75ms later with the SAME hardware eventTimestamp must be
+        // deduplicated cleanly (never misclassified as a second press).
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [.capsLock],
+                eventTimestamp: 100.000,
+                now: 10.075,
+                hardwareLockState: true
+            ),
+            .none
+        )
+
+        // 3. Synthetic `capsOn == false` echoes from `setLockState(false)` and sweep are ignored.
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [],
+                eventTimestamp: 100.005,
+                now: 10.005,
+                hardwareLockState: false
+            ),
+            .none
+        )
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [],
+                eventTimestamp: 100.060,
+                now: 10.060,
+                hardwareLockState: false
+            ),
+            .none
+        )
+
+        // 4. Trailing physical key-up event within 200ms cooldown does NOT re-trigger.
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [.capsLock],
+                eventTimestamp: 100.090,
+                now: 10.090,
+                hardwareLockState: true
+            ),
+            .none
+        )
+
+        // 5. Delayed stale key-up event at 300ms when hardware lock is ALREADY false does NOT trigger.
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [.capsLock],
+                eventTimestamp: 100.300,
+                now: 10.300,
+                hardwareLockState: false
+            ),
+            .none
+        )
+
+        // 6. Next deliberate bare tap after cooldown with live hardwareLockState == true toggles cleanly.
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [.capsLock],
+                eventTimestamp: 100.350,
+                now: 10.350,
+                hardwareLockState: true
+            ),
+            .toggleLanguageAndClearHardwareLock
+        )
+
+        // 7. `Shift + Caps Lock` explicitly engages real Caps Lock; bare Caps Lock exits it cleanly.
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [.shift, .capsLock],
+                eventTimestamp: 101.000,
+                now: 11.000,
+                hardwareLockState: true
+            ),
+            .engagedRealCapsLockDirectly
+        )
+        XCTAssertTrue(state.isRealCapsLockLatched)
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [],
+                eventTimestamp: 102.000,
+                now: 12.000,
+                hardwareLockState: false
+            ),
+            .disengagedRealCapsLock
+        )
+        XCTAssertFalse(state.isRealCapsLockLatched)
+
+        // 8. Command/Control/Option + Caps Lock chords are ignored.
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [.command, .capsLock],
+                eventTimestamp: 103.000,
+                now: 13.000,
+                hardwareLockState: true
+            ),
+            .none
+        )
+
+        // 9. External Caps Lock sync preserves latch state across IME switches.
+        state.syncExternalCapsLockState(capsOn: true)
+        XCTAssertEqual(
+            state.processFlagsChanged(
+                keyCode: 0x39,
+                flags: [],
+                eventTimestamp: 104.000,
+                now: 14.000,
+                hardwareLockState: false
+            ),
+            .disengagedRealCapsLock
+        )
+    }
+
+    func testMenuIconRendererAndToggleKeyMetadata() {
+        let enBadge = ChimeMenuIconRenderer.makeBadgeImage(glyph: "英")
+        XCTAssertEqual(enBadge.size, NSSize(width: 16, height: 16))
+        XCTAssertTrue(enBadge.isTemplate)
+
+        let aBadge = ChimeMenuIconRenderer.makeBadgeImage(glyph: "A")
+        XCTAssertEqual(aBadge.size, NSSize(width: 16, height: 16))
+        XCTAssertTrue(aBadge.isTemplate)
+
+        let twoCharBadge = ChimeMenuIconRenderer.makeBadgeImage(glyph: "En")
+        XCTAssertEqual(twoCharBadge.size, NSSize(width: 16, height: 16))
+        XCTAssertTrue(twoCharBadge.isTemplate)
+
+        XCTAssertEqual(ChimeMenuIconRenderer.resolvedCustomGlyph("  EnX "), "En")
+        XCTAssertEqual(ChimeMenuIconRenderer.resolvedCustomGlyph("   "), "英")
+        XCTAssertEqual(ChimeMenuIconRenderer.resolvedCustomGlyph("A"), "A")
+        // Control chars, zero-width chars, and BiDi overrides are strictly stripped.
+        XCTAssertEqual(ChimeMenuIconRenderer.resolvedCustomGlyph("\u{202E}\u{200B}A\n\0B\u{FEFF}C"), "AB")
+        XCTAssertEqual(ChimeMenuIconRenderer.resolvedCustomGlyph("\u{202E}\u{200B}\n\t"), "英")
+        // Wide 2-CJK glyph renders safely without crashing or overflowing.
+        let wideCjk = ChimeMenuIconRenderer.makeBadgeImage(glyph: "中文")
+        XCTAssertEqual(wideCjk.size, NSSize(width: 16, height: 16))
+        XCTAssertTrue(wideCjk.isTemplate)
+        // `hidutil` delay parser accepts valid bounds and rejects invalid/out-of-range outputs.
+        XCTAssertEqual(ChimeHardwareCapsLock.parseDelayOverrideMs("75\n"), 75)
+        XCTAssertEqual(ChimeHardwareCapsLock.parseDelayOverrideMs("0"), 0)
+        XCTAssertNil(ChimeHardwareCapsLock.parseDelayOverrideMs("(null)"))
+        XCTAssertNil(ChimeHardwareCapsLock.parseDelayOverrideMs("9999"))
+
+        XCTAssertEqual(ChimeEngineBridge.toggleKeyMenuSymbol("both_control"), "⌃")
+        XCTAssertEqual(ChimeEngineBridge.toggleKeyMenuSymbol("caps_lock"), "⇪")
+        XCTAssertEqual(ChimeEngineBridge.toggleKeyDisplayName("caps_lock"), "Caps Lock")
+        XCTAssertEqual(ChimeEngineBridge.toggleKeyMenuSymbol("none"), "")
+    }
+
     func testVoiceAudioResamplerHandlesBluetoothHfpNarrowbandAndWidebandRates() {
         // 8 kHz Bluetooth HFP SCO narrowband -> 16 kHz upsample
         let src8k = (0..<160).map { sin(Float($0) * 0.2) }

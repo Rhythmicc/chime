@@ -59,6 +59,9 @@ final class ReleaseContractTests: XCTestCase {
         cfg.voice.auto_unload_idle = true
         cfg.voice.idle_unload_minutes = 15
         cfg.voice.trigger_mode = "hybrid"
+        cfg.show_menu_bar_en_badge = false
+        cfg.menu_bar_en_icon = "custom"
+        cfg.menu_bar_en_custom_text = "EN"
         cfg.normalize_variants = false
         let encodedCfg = try JSONEncoder().encode(cfg)
         let encodedStr = try XCTUnwrap(String(data: encodedCfg, encoding: .utf8))
@@ -85,6 +88,9 @@ final class ReleaseContractTests: XCTestCase {
         XCTAssertTrue(cfg2.voice.auto_unload_idle)
         XCTAssertEqual(cfg2.voice.idle_unload_minutes, 15)
         XCTAssertEqual(cfg2.voice.trigger_mode, "hybrid")
+        XCTAssertFalse(cfg2.show_menu_bar_en_badge)
+        XCTAssertEqual(cfg2.menu_bar_en_icon, "custom")
+        XCTAssertEqual(cfg2.menu_bar_en_custom_text, "EN")
         XCTAssertFalse(cfg2.normalize_variants)
 
         // 3. Engine status JSON decodes cleanly into ChimeStatusDTO

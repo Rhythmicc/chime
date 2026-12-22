@@ -219,13 +219,34 @@ struct ChimeSettingsView: View {
                     Text("Caps Lock 大写锁定键").tag("caps_lock")
                     Text("关闭内部快捷键（仅使用系统切换键）").tag("none")
                 }
+                if config.english_toggle_key == "caps_lock" {
+                    Text("单按 Caps Lock 瞬切中英文并自动关闭大写锁定（自动解除系统按键延迟）；按 Shift + Caps Lock 开启真正的大写锁定。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Picker("正在输入拼音时按 Shift", selection: $config.shift_commit_mode) {
                     Text("上屏已输入的英文字母，并切换至英文模式").tag("commit_and_toggle")
                     Text("仅上屏英文字母，保持中文输入状态").tag("commit_keep_chinese")
                 }
                 Toggle("中文模式下大写字母开头直接输入英文（如 Hello、MacBook）", isOn: $config.uppercase_triggers_english)
                 Toggle("英文拼写自动纠错（支持中文混输与 En 英文模式，按退格键 ⌫ 一键撤回）", isOn: $config.english_auto_correct)
-                Toggle("切换中英文或全半角标点时在光标旁显示状态浮窗（中 / En）", isOn: $config.show_status_toast)
+                Toggle("切换中英文或全半角标点时在光标旁显示状态浮窗（中 / 英）", isOn: $config.show_status_toast)
+                Toggle("英文模式下在菜单栏显示状态图标", isOn: $config.show_menu_bar_en_badge)
+                if config.show_menu_bar_en_badge {
+                    Picker("菜单栏英文图标样式", selection: $config.menu_bar_en_icon) {
+                        Text("方框「英」（对齐系统「中」图标）").tag("boxed_ying")
+                        Text("经典 En 文字").tag("en_text")
+                        Text("方框「A」").tag("boxed_a")
+                        Text("自定义字符").tag("custom")
+                    }
+                    if config.menu_bar_en_icon == "custom" {
+                        TextField(
+                            "自定义图标文字（1–2 个字符）",
+                            text: $config.menu_bar_en_custom_text,
+                            prompt: Text("如：英 / A / En")
+                        )
+                    }
+                }
             }
 
             Section("翻页与快速选词热键") {

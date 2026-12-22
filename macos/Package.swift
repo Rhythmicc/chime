@@ -26,6 +26,7 @@ let package = Package(
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("InputMethodKit"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("IOKit"),
                 .linkedFramework("Metal"),
                 .linkedFramework("Accelerate"),
                 .linkedFramework("Foundation"),

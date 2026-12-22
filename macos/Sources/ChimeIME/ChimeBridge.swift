@@ -2,9 +2,16 @@ import AppKit
 import ApplicationServices
 import Carbon
 import CChimeFFI
+import CoreGraphics
+import CoreText
 import Foundation
 import InputMethodKit
+import IOKit.hidsystem
 import os
+
+#if DEBUG
+private let capsLockLog = Logger(subsystem: "app.tyrchen.inputmethod.Chime", category: "caps_lock")
+#endif
 
 /// C-ABI wake trampoline called from the background Metal GPU worker thread as soon as an
 /// asynchronous Route-A, rerank, or ghost result is pushed (`clade:RFC-64` M4.2).
@@ -342,6 +349,9 @@ public struct ChimeConfigDTO: Codable, Sendable, Equatable {
     public var uppercase_triggers_english: Bool
     public var english_auto_correct: Bool
     public var show_status_toast: Bool
+    public var show_menu_bar_en_badge: Bool
+    public var menu_bar_en_icon: String
+    public var menu_bar_en_custom_text: String
     public var minus_equal_paging: Bool
     public var bracket_paging: Bool
     public var comma_period_paging: Bool
@@ -382,6 +392,9 @@ public struct ChimeConfigDTO: Codable, Sendable, Equatable {
         uppercase_triggers_english: true,
         english_auto_correct: true,
         show_status_toast: true,
+        show_menu_bar_en_badge: true,
+        menu_bar_en_icon: "boxed_ying",
+        menu_bar_en_custom_text: "英",
         minus_equal_paging: true,
         bracket_paging: false,
         comma_period_paging: false,
@@ -423,6 +436,9 @@ public struct ChimeConfigDTO: Codable, Sendable, Equatable {
         uppercase_triggers_english: Bool,
         english_auto_correct: Bool,
         show_status_toast: Bool,
+        show_menu_bar_en_badge: Bool = true,
+        menu_bar_en_icon: String = "boxed_ying",
+        menu_bar_en_custom_text: String = "英",
         minus_equal_paging: Bool,
         bracket_paging: Bool,
         comma_period_paging: Bool,
@@ -462,6 +478,9 @@ public struct ChimeConfigDTO: Codable, Sendable, Equatable {
         self.uppercase_triggers_english = uppercase_triggers_english
         self.english_auto_correct = english_auto_correct
         self.show_status_toast = show_status_toast
+        self.show_menu_bar_en_badge = show_menu_bar_en_badge
+        self.menu_bar_en_icon = menu_bar_en_icon
+        self.menu_bar_en_custom_text = menu_bar_en_custom_text
         self.minus_equal_paging = minus_equal_paging
         self.bracket_paging = bracket_paging
         self.comma_period_paging = comma_period_paging
@@ -504,6 +523,9 @@ public struct ChimeConfigDTO: Codable, Sendable, Equatable {
         self.uppercase_triggers_english = try c.decodeIfPresent(Bool.self, forKey: .uppercase_triggers_english) ?? true
         self.english_auto_correct = try c.decodeIfPresent(Bool.self, forKey: .english_auto_correct) ?? true
         self.show_status_toast = try c.decodeIfPresent(Bool.self, forKey: .show_status_toast) ?? true
+        self.show_menu_bar_en_badge = try c.decodeIfPresent(Bool.self, forKey: .show_menu_bar_en_badge) ?? true
+        self.menu_bar_en_icon = try c.decodeIfPresent(String.self, forKey: .menu_bar_en_icon) ?? "boxed_ying"
+        self.menu_bar_en_custom_text = try c.decodeIfPresent(String.self, forKey: .menu_bar_en_custom_text) ?? "英"
         self.minus_equal_paging = try c.decodeIfPresent(Bool.self, forKey: .minus_equal_paging) ?? true
         self.bracket_paging = try c.decodeIfPresent(Bool.self, forKey: .bracket_paging) ?? false
         self.comma_period_paging = try c.decodeIfPresent(Bool.self, forKey: .comma_period_paging) ?? false
@@ -556,6 +578,333 @@ public struct ChimeStatusDTO: Decodable, Sendable, Equatable {
     public let installed_packs: Int?
     public let active_loras: Int?
     public let pack_details: [ChimeInstalledPackDTO]?
+}
+
+/// Renders a crisp 16×16pt monochrome template menu bar icon (rounded-squircle outline + centered
+/// 1–2 character glyph) matching `menu_icon.pdf` for configurable English-mode status display.
+public enum ChimeMenuIconRenderer {
+    public static func resolvedCustomGlyph(_ raw: String) -> String {
+        let filteredScalars = raw.unicodeScalars.filter { scalar in
+            if CharacterSet.controlCharacters.contains(scalar)
+                || CharacterSet.whitespacesAndNewlines.contains(scalar)
+            {
+                return false
+            }
+            let v = scalar.value
+            // Reject zero-width / format chars and Unicode BiDi override/isolate controls.
+            if (0x200B...0x200F).contains(v)
+                || (0x202A...0x202E).contains(v)
+                || (0x2060...0x2069).contains(v)
+                || v == 0xFEFF
+            {
+                return false
+            }
+            return true
+        }
+        let cleaned = String(String.UnicodeScalarView(filteredScalars))
+        guard !cleaned.isEmpty else { return "英" }
+        return String(cleaned.prefix(2))
+    }
+
+    public static func makeBadgeImage(glyph: String) -> NSImage {
+        let label = resolvedCustomGlyph(glyph)
+        let size = NSSize(width: 16, height: 16)
+        let image = NSImage(size: size, flipped: false) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let black = CGColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+            ctx.setStrokeColor(black)
+            ctx.setFillColor(black)
+
+            let framePath = CGPath(
+                roundedRect: CGRect(x: 1.0, y: 1.0, width: 14.0, height: 14.0),
+                cornerWidth: 3.5,
+                cornerHeight: 3.5,
+                transform: nil
+            )
+            ctx.addPath(framePath)
+            ctx.setLineWidth(1.25)
+            ctx.strokePath()
+
+            let fontSize: CGFloat = label.count <= 1 ? 9.4 : 7.2
+            let font = NSFont(name: "PingFangSC-Semibold", size: fontSize)
+                ?? NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor.black
+            ]
+            let attrStr = NSAttributedString(string: label, attributes: attrs)
+            let line = CTLineCreateWithAttributedString(attrStr)
+            let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            if bounds.width > 0 && bounds.height > 0 {
+                // Clamp glyph rendering cleanly inside the 11.2×11.2 pt interior safe box so
+                // wide 2-character CJK labels never overflow the rounded border.
+                let maxInterior: CGFloat = 11.2
+                let scale = min(1.0, maxInterior / bounds.width, maxInterior / bounds.height)
+                let drawnWidth = bounds.width * scale
+                let drawnHeight = bounds.height * scale
+                let tx = (16.0 - drawnWidth) / 2.0 - bounds.minX * scale
+                let ty = (16.0 - drawnHeight) / 2.0 - bounds.minY * scale
+                ctx.saveGState()
+                ctx.addPath(framePath)
+                ctx.clip()
+                ctx.translateBy(x: tx, y: ty)
+                ctx.scaleBy(x: scale, y: scale)
+                ctx.textMatrix = .identity
+                ctx.textPosition = .zero
+                CTLineDraw(line, ctx)
+                ctx.restoreGState()
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
+/// Zero-permission IOKit bridge for reading and clearing the macOS hardware Caps Lock lock state.
+public enum ChimeHardwareCapsLock {
+    public static func getLockState() -> Bool? {
+        let service = IOServiceGetMatchingService(
+            kIOMainPortDefault,
+            IOServiceMatching(kIOHIDSystemClass)
+        )
+        guard service != IO_OBJECT_NULL else { return nil }
+        defer { IOObjectRelease(service) }
+
+        var connect: io_connect_t = 0
+        guard IOServiceOpen(
+            service,
+            mach_task_self_,
+            UInt32(kIOHIDParamConnectType),
+            &connect
+        ) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOServiceClose(connect) }
+
+        var state = false
+        guard IOHIDGetModifierLockState(
+            connect,
+            Int32(kIOHIDCapsLockState),
+            &state
+        ) == KERN_SUCCESS else {
+            return nil
+        }
+        return state
+    }
+
+    @discardableResult
+    public static func setLockState(_ enabled: Bool) -> Bool {
+        let service = IOServiceGetMatchingService(
+            kIOMainPortDefault,
+            IOServiceMatching(kIOHIDSystemClass)
+        )
+        guard service != IO_OBJECT_NULL else { return false }
+        defer { IOObjectRelease(service) }
+
+        var connect: io_connect_t = 0
+        guard IOServiceOpen(
+            service,
+            mach_task_self_,
+            UInt32(kIOHIDParamConnectType),
+            &connect
+        ) == KERN_SUCCESS else {
+            return false
+        }
+        defer { IOServiceClose(connect) }
+
+        return IOHIDSetModifierLockState(
+            connect,
+            Int32(kIOHIDCapsLockState),
+            enabled
+        ) == KERN_SUCCESS
+    }
+
+    private static let hidutilQueue = DispatchQueue(
+        label: "app.tyrchen.chime.hidutil",
+        qos: .utility
+    )
+
+    /// Executes `/usr/bin/hidutil` directly (no shell) with a bounded timeout to prevent hangs.
+    private static func runHidutil(
+        arguments: [String],
+        timeoutSeconds: TimeInterval = 3.0,
+        captureOutput: Bool = false
+    ) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
+        proc.arguments = arguments
+        let outPipe: Pipe? = captureOutput ? Pipe() : nil
+        proc.standardOutput = outPipe ?? FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in done.signal() }
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        if done.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+            proc.terminate()
+            return nil
+        }
+        guard proc.terminationStatus == 0 else { return nil }
+        guard let outPipe else { return "" }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Parses a non-negative integer delay (ms) from `hidutil property --get CapsLockDelayOverride`.
+    public static func parseDelayOverrideMs(_ output: String?) -> Int? {
+        guard let output, !output.isEmpty else { return nil }
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let value = Int(trimmed), (0...200).contains(value) {
+                return value
+            }
+        }
+        return nil
+    }
+
+    /// Reads the current `CapsLockDelayOverride` value (in ms) if available, then applies `0` on a
+    /// dedicated serial queue so concurrent config toggles never race.
+    public static func enableZeroDelayOverride(
+        onSavedPrevious: (@Sendable (Int) -> Void)? = nil
+    ) {
+        hidutilQueue.async {
+            let prev = parseDelayOverrideMs(
+                runHidutil(
+                    arguments: ["property", "--matching", "keyboard", "--get", "CapsLockDelayOverride"],
+                    timeoutSeconds: 2.0,
+                    captureOutput: true
+                )
+            )
+            if let prev, prev > 0 {
+                onSavedPrevious?(prev)
+            }
+            _ = runHidutil(
+                arguments: ["property", "--matching", "keyboard", "--set", "{\"CapsLockDelayOverride\":0}"],
+                timeoutSeconds: 3.0
+            )
+        }
+    }
+
+    /// Restores macOS's HID Caps Lock activation delay (`CapsLockDelayOverride`, in ms) on the
+    /// dedicated serial queue (optionally synchronously with a short timeout during app exit).
+    public static func setDelayOverrideMs(_ delayMs: Int, synchronous: Bool = false) {
+        let clamped = max(0, min(200, delayMs))
+        let payload = "{\"CapsLockDelayOverride\":\(clamped)}"
+        let work: @Sendable () -> Void = {
+            _ = runHidutil(
+                arguments: ["property", "--matching", "keyboard", "--set", payload],
+                timeoutSeconds: synchronous ? 1.0 : 3.0
+            )
+        }
+        if synchronous {
+            hidutilQueue.sync(execute: work)
+        } else {
+            hidutilQueue.async(execute: work)
+        }
+    }
+}
+
+/// Outcome of processing a Caps Lock (`.flagsChanged`, `keyCode == 0x39`) transition.
+public enum ChimeCapsLockAction: Sendable, Equatable {
+    case none
+    case toggleLanguageAndClearHardwareLock
+    case engagedRealCapsLockDirectly
+    case disengagedRealCapsLock
+}
+
+/// Pure, unit-testable Caps Lock state machine separating bare Caps Lock Chinese/English toggling
+/// from intentional real Caps Lock (`Shift + Caps Lock`) with kernel event-timestamp deduplication,
+/// hardware lock verification, and zero Accessibility / Input Monitoring permissions.
+public struct ChimeCapsLockToggleState: Sendable {
+    public static let eventTimestampDedupWindow: TimeInterval = 0.005
+    public static let syntheticSuppressionWindow: TimeInterval = 0.25
+    public static let toggleCooldown: TimeInterval = 0.20
+
+    public private(set) var isRealCapsLockLatched: Bool = false
+    private var syntheticClearExpiresAt: TimeInterval = 0
+    private var lastEventTimestamp: TimeInterval = -1
+    private var lastEventCapsOn: Bool?
+    private var lastToggleUptime: TimeInterval = -1
+
+    public init() {}
+
+    public mutating func syncExternalCapsLockState(capsOn: Bool) {
+        isRealCapsLockLatched = capsOn
+    }
+
+    public mutating func reset(initialCapsLockOn: Bool = false) {
+        isRealCapsLockLatched = initialCapsLockOn
+        syntheticClearExpiresAt = 0
+        lastEventTimestamp = -1
+        lastEventCapsOn = nil
+        lastToggleUptime = -1
+    }
+
+    public mutating func processFlagsChanged(
+        keyCode: UInt16,
+        flags: NSEvent.ModifierFlags,
+        eventTimestamp: TimeInterval,
+        now: TimeInterval,
+        hardwareLockState: Bool? = nil
+    ) -> ChimeCapsLockAction {
+        guard keyCode == 0x39 else { return .none }
+        let capsOn = flags.contains(.capsLock)
+
+        // 1. Deduplicate simultaneous IMK + global/local deliveries using the hardware event
+        // timestamp so slow IMK IPC stalls never re-process the same physical event.
+        if eventTimestamp > 0
+            && lastEventTimestamp > 0
+            && abs(eventTimestamp - lastEventTimestamp) < Self.eventTimestampDedupWindow
+            && lastEventCapsOn == capsOn
+        {
+            return .none
+        }
+        lastEventTimestamp = eventTimestamp
+        lastEventCapsOn = capsOn
+
+        // 2. Ignore Command/Control/Option chords.
+        if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) {
+            return .none
+        }
+
+        // 3. `Shift + Caps Lock` explicitly engages/disengages real Caps Lock without toggling language.
+        if flags.contains(.shift) {
+            isRealCapsLockLatched = capsOn
+            syntheticClearExpiresAt = 0
+            return capsOn ? .engagedRealCapsLockDirectly : .disengagedRealCapsLock
+        }
+
+        // 4. Bare Caps Lock `capsOn == false`: exit real Caps Lock cleanly if latched, otherwise
+        // ignore synthetic clear echoes and trailing key-up events.
+        if !capsOn {
+            if isRealCapsLockLatched {
+                isRealCapsLockLatched = false
+                return .disengagedRealCapsLock
+            }
+            if now <= syntheticClearExpiresAt {
+                return .none
+            }
+            return .none
+        }
+
+        // 5. Bare Caps Lock `capsOn == true`: ignore stale trailing key-up events when hardware
+        // lock is already cleared or within the toggle cooldown.
+        if let hw = hardwareLockState, !hw {
+            return .none
+        }
+        if lastToggleUptime >= 0 && (now - lastToggleUptime) < Self.toggleCooldown {
+            return .none
+        }
+
+        isRealCapsLockLatched = false
+        lastToggleUptime = now
+        syntheticClearExpiresAt = now + Self.syntheticSuppressionWindow
+        return .toggleLanguageAndClearHardwareLock
+    }
 }
 
 /// Pure, unit-testable modifier-tap state machine for toggling inline Chinese/English mode
@@ -729,8 +1078,7 @@ public struct ChimeModifierToggleState: Sendable {
             return false
         }
 
-        let cleanTap = (now - downTs) < 0.35
-        guard cleanTap else { return false }
+        guard (now - downTs) < 0.35 else { return false }
         // Hard 150ms toggle cooldown prevents double-firing across IMK + GlobalMonitor IPC.
         guard (now - lastModeToggleUptime) >= 0.15 else { return false }
         lastModeToggleUptime = now
@@ -766,6 +1114,13 @@ public final class ChimeEngineBridge {
     private var cachedConfig: ChimeConfigDTO = .default
     private var inlineEnglishModeGlobal: Bool = false
     private var modifierToggleState = ChimeModifierToggleState()
+    private var capsLockToggleState = ChimeCapsLockToggleState()
+    private var capsLockClearSweepTask: Task<Void, Never>?
+    private var appliedZeroCapsLockDelay: Bool = false
+    private var savedCapsLockDelayMs: Int = 75
+    private var cachedBadgeImages: [String: NSImage] = [:]
+    private var globalEventMonitor: Any?
+    private var localEventMonitor: Any?
     private var enStatusItem: NSStatusItem?
 
     private init() {
@@ -837,43 +1192,61 @@ public final class ChimeEngineBridge {
             self.presentModeChangeFeedback(resp: resp, controllerKey: self.activeControllerKey)
         }
 
+        capsLockToggleState.syncExternalCapsLockState(
+            capsOn: ChimeHardwareCapsLock.getLockState() ?? false
+        )
+        if cachedConfig.english_toggle_key == "caps_lock" {
+            syncCapsLockDelayOverride(enabled: true)
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.appliedZeroCapsLockDelay else { return }
+                let restoreMs = self.savedCapsLockDelayMs
+                self.appliedZeroCapsLockDelay = false
+                ChimeHardwareCapsLock.setDelayOverrideMs(restoreMs, synchronous: true)
+            }
+        }
         installGlobalModifierMonitor()
+    }
+
+    private func syncCapsLockDelayOverride(enabled: Bool) {
+        if enabled && !appliedZeroCapsLockDelay {
+            appliedZeroCapsLockDelay = true
+            ChimeHardwareCapsLock.enableZeroDelayOverride { [weak self] prevMs in
+                Task { @MainActor [weak self] in
+                    self?.savedCapsLockDelayMs = prevMs
+                }
+            }
+        } else if !enabled && appliedZeroCapsLockDelay {
+            appliedZeroCapsLockDelay = false
+            ChimeHardwareCapsLock.setDelayOverrideMs(savedCapsLockDelayMs)
+        }
     }
 
     private func installGlobalModifierMonitor() {
         // `.flagsChanged` and mouse clicks require ZERO Accessibility permission on macOS and catch
-        // bare `Shift` taps reliably even in apps/terminals that do not forward idle `flagsChanged`
-        // over `IMKInputSession` IPC!
-        NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+        // bare modifier taps reliably even in apps/terminals that do not forward idle `flagsChanged`
+        // over `IMKInputSession` IPC. Install both global and local monitors so toggles also work
+        // while Chime's own Settings window is frontmost.
+        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .leftMouseDown, .rightMouseDown]) { [weak self] event in
             let type = event.type
             let input = ChimeKeyInput(event)
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                if type == .leftMouseDown || type == .rightMouseDown {
-                    ChimeVoiceController.shared.noteMouseDown()
-                    self.modifierToggleState.noteNonModifierActivity()
-                    if self.inlineEnglishModeGlobal, let key = self.activeControllerKey {
-                        self.reset(controllerKey: key)
-                    }
-                    return
-                }
-                guard let input else { return }
-                guard Self.isChimeSelectedInTIS() else {
-                    self.syncMenuBarEnBadge()
-                    return
-                }
-                ChimeVoiceController.shared.handleFlagsChanged(keyCode: input.keyCode, flags: input.flags)
-                if let resp = self.pollModifierToggle(
-                    controllerKey: self.activeControllerKey,
-                    keyCode: input.keyCode,
-                    flags: input.flags
-                ) {
-                    if let key = self.activeControllerKey {
-                        self.applyResponseToStoredClient(controllerKey: key, resp: resp)
-                    }
-                    self.presentModeChangeFeedback(resp: resp, controllerKey: self.activeControllerKey)
-                }
+                self?.handleMonitoredEvent(type: type, input: input, source: "global")
             }
+        }
+
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            let type = event.type
+            let input = ChimeKeyInput(event)
+            Task { @MainActor [weak self] in
+                self?.handleMonitoredEvent(type: type, input: input, source: "local")
+            }
+            return event
         }
 
         DistributedNotificationCenter.default().addObserver(
@@ -887,14 +1260,82 @@ public final class ChimeEngineBridge {
         }
     }
 
-    public nonisolated static func isChimeSelectedInTIS() -> Bool {
+    private func handleMonitoredEvent(type: NSEvent.EventType, input: ChimeKeyInput?, source: String) {
+        if type == .leftMouseDown || type == .rightMouseDown {
+            ChimeVoiceController.shared.noteMouseDown()
+            modifierToggleState.noteNonModifierActivity()
+            if inlineEnglishModeGlobal, let key = activeControllerKey {
+                reset(controllerKey: key)
+            }
+            return
+        }
+        guard let input else { return }
+        guard Self.isChimeSelectedInTIS() else {
+            if input.keyCode == 0x39 {
+                capsLockToggleState.syncExternalCapsLockState(capsOn: input.flags.contains(.capsLock))
+            }
+            syncMenuBarEnBadge()
+            return
+        }
+        ChimeVoiceController.shared.handleFlagsChanged(keyCode: input.keyCode, flags: input.flags)
+        if let resp = pollModifierToggle(
+            controllerKey: activeControllerKey,
+            keyCode: input.keyCode,
+            flags: input.flags,
+            eventTimestamp: input.timestamp,
+            source: source
+        ) {
+            if let key = activeControllerKey {
+                applyResponseToStoredClient(controllerKey: key, resp: resp)
+            }
+            presentModeChangeFeedback(resp: resp, controllerKey: activeControllerKey)
+        }
+    }
+
+    public nonisolated static func currentTISInputSourceID() -> String? {
         guard let src = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID)
         else {
+            return nil
+        }
+        return Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
+    }
+
+    public nonisolated static func isChimeSelectedInTIS() -> Bool {
+        guard let srcId = currentTISInputSourceID() else {
             return false
         }
-        let srcId = Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
         return srcId.hasPrefix("app.tyrchen.inputmethod.Chime")
+    }
+
+    public nonisolated static func toggleKeyMenuSymbol(_ rule: String) -> String {
+        switch rule {
+        case "both_shift", "left_shift", "right_shift":
+            "⇧"
+        case "both_control", "left_control", "right_control":
+            "⌃"
+        case "caps_lock":
+            "⇪"
+        case "none":
+            ""
+        default:
+            "⇧"
+        }
+    }
+
+    public nonisolated static func toggleKeyDisplayName(_ rule: String) -> String {
+        switch rule {
+        case "both_shift", "left_shift", "right_shift":
+            "Shift"
+        case "both_control", "left_control", "right_control":
+            "Control"
+        case "caps_lock":
+            "Caps Lock"
+        case "none":
+            "快捷键"
+        default:
+            "Shift"
+        }
     }
 
     /// Returns the user's current ASCII-capable keyboard layout identifier (e.g.,
@@ -918,19 +1359,61 @@ public final class ChimeEngineBridge {
         ChimeSafeIMK.safeOverrideKeyboard(of: textClient, layoutId: preferredAsciiKeyboardLayoutID())
     }
 
+    private func cachedBadgeImage(glyph: String) -> NSImage {
+        let label = ChimeMenuIconRenderer.resolvedCustomGlyph(glyph)
+        if let existing = cachedBadgeImages[label] {
+            return existing
+        }
+        let img = ChimeMenuIconRenderer.makeBadgeImage(glyph: label)
+        if cachedBadgeImages.count >= 16 {
+            cachedBadgeImages.removeAll(keepingCapacity: true)
+        }
+        cachedBadgeImages[label] = img
+        return img
+    }
+
     public func syncMenuBarEnBadge() {
-        let shouldShow = inlineEnglishModeGlobal && Self.isChimeSelectedInTIS()
+        let shouldShow = cachedConfig.show_menu_bar_en_badge
+            && inlineEnglishModeGlobal
+            && Self.isChimeSelectedInTIS()
+
         if shouldShow {
-            if enStatusItem == nil {
-                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-                if let btn = item.button {
+            let tooltip = "Chime 当前处于英文输入模式（按 \(Self.toggleKeyDisplayName(cachedConfig.english_toggle_key)) 或点击切回中文）"
+            let item: NSStatusItem
+            if let existing = enStatusItem {
+                item = existing
+            } else {
+                let created = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+                enStatusItem = created
+                item = created
+            }
+            if let btn = item.button {
+                switch cachedConfig.menu_bar_en_icon {
+                case "en_text":
+                    item.length = NSStatusItem.variableLength
+                    btn.image = nil
+                    btn.imagePosition = .noImage
                     btn.title = "En"
                     btn.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
-                    btn.toolTip = "Chime 当前处于英文输入模式（按 Shift 或点击切回中文）"
-                    btn.target = self
-                    btn.action = #selector(handleEnStatusBadgeClick(_:))
+                case "boxed_a":
+                    item.length = NSStatusItem.squareLength
+                    btn.title = ""
+                    btn.image = cachedBadgeImage(glyph: "A")
+                    btn.imagePosition = .imageOnly
+                case "custom":
+                    item.length = NSStatusItem.squareLength
+                    btn.title = ""
+                    btn.image = cachedBadgeImage(glyph: cachedConfig.menu_bar_en_custom_text)
+                    btn.imagePosition = .imageOnly
+                default:
+                    item.length = NSStatusItem.squareLength
+                    btn.title = ""
+                    btn.image = cachedBadgeImage(glyph: "英")
+                    btn.imagePosition = .imageOnly
                 }
-                enStatusItem = item
+                btn.toolTip = tooltip
+                btn.target = self
+                btn.action = #selector(handleEnStatusBadgeClick(_:))
             }
         } else if let item = enStatusItem {
             NSStatusBar.system.removeStatusItem(item)
@@ -957,7 +1440,7 @@ public final class ChimeEngineBridge {
             ?? CandidatePanel.shared.activeAnchorCaret
             ?? liveCaretOrMouseRect(for: controllerKey)
         StatusToastPanel.shared.show(
-            badge: resp.inline_english_mode ? "En" : "中",
+            badge: resp.inline_english_mode ? "英" : "中",
             caretRect: rect
         )
     }
@@ -1610,16 +2093,83 @@ public final class ChimeEngineBridge {
     }
 
     /// Detects clean modifier taps (`both_shift`, `left_shift`, `right_shift`, `both_control`,
-    /// `left_control`, `right_control`, `caps_lock`) across both `IMKInputController` and the
-    /// global `.flagsChanged` monitor, deduplicating dual-delivered events and handling Carbon IPC
-    /// events where `keyCode == 0` via NX device modifier flags!
+    /// `left_control`, `right_control`, `caps_lock`) across `IMKInputController` and the
+    /// global/local `.flagsChanged` monitors, deduplicating dual-delivered events and handling
+    /// Carbon IPC events where `keyCode == 0` via NX device modifier flags!
     public func pollModifierToggle(
         controllerKey: ObjectIdentifier?,
         keyCode: UInt16,
-        flags: NSEvent.ModifierFlags
+        flags: NSEvent.ModifierFlags,
+        eventTimestamp: TimeInterval = 0,
+        source: String = "unknown"
     ) -> ChimeResponse? {
         guard let handle else { return nil }
+        if ChimeVoiceController.shared.isActive
+            || (cachedConfig.voice.enabled
+                && cachedConfig.english_toggle_key == cachedConfig.voice.hotkey)
+        {
+            modifierToggleState.noteNonModifierActivity()
+            return nil
+        }
         let now = ProcessInfo.processInfo.systemUptime
+        if cachedConfig.english_toggle_key == "caps_lock" {
+            // Avoid unnecessary IOKit HID queries on unrelated modifier keys (`Shift`, `Cmd`, etc.).
+            guard keyCode == 0x39 else { return nil }
+            let hwLock = ChimeHardwareCapsLock.getLockState()
+            let action = capsLockToggleState.processFlagsChanged(
+                keyCode: keyCode,
+                flags: flags,
+                eventTimestamp: eventTimestamp,
+                now: now,
+                hardwareLockState: hwLock
+            )
+            #if DEBUG
+            capsLockLog.debug("caps_lock src=\(source, privacy: .private) capsOn=\(flags.contains(.capsLock), privacy: .private) hwLock=\(String(describing: hwLock), privacy: .private) action=\(String(describing: action), privacy: .private)")
+            #endif
+            let sid = (controllerKey ?? activeControllerKey).flatMap { slots[$0]?.sessionId } ?? 0
+            switch action {
+            case .none:
+                return nil
+            case .toggleLanguageAndClearHardwareLock:
+                ChimeHardwareCapsLock.setLockState(false)
+                capsLockClearSweepTask?.cancel()
+                capsLockClearSweepTask = Task { @MainActor [weak self] in
+                    for delayMs in [55, 100] {
+                        try? await Task.sleep(for: .milliseconds(delayMs))
+                        guard !Task.isCancelled, let self else { return }
+                        guard self.cachedConfig.english_toggle_key == "caps_lock",
+                              !self.capsLockToggleState.isRealCapsLockLatched
+                        else {
+                            return
+                        }
+                        if ChimeHardwareCapsLock.getLockState() == true {
+                            ChimeHardwareCapsLock.setLockState(false)
+                        }
+                    }
+                }
+                let resp = decodeAndFree(chime_toggle_english(handle, sid))
+                inlineEnglishModeGlobal = resp.inline_english_mode
+                return resp
+            case .engagedRealCapsLockDirectly:
+                capsLockClearSweepTask?.cancel()
+                capsLockClearSweepTask = nil
+                if cachedConfig.show_status_toast {
+                    let rect = CandidatePanel.shared.activeAnchorCaret
+                        ?? liveCaretOrMouseRect(for: controllerKey)
+                    StatusToastPanel.shared.show(badge: "⇪ 大写", caretRect: rect)
+                }
+                return nil
+            case .disengagedRealCapsLock:
+                capsLockClearSweepTask?.cancel()
+                capsLockClearSweepTask = nil
+                if cachedConfig.show_status_toast {
+                    let rect = CandidatePanel.shared.activeAnchorCaret
+                        ?? liveCaretOrMouseRect(for: controllerKey)
+                    StatusToastPanel.shared.show(badge: "⇪ 小写", caretRect: rect)
+                }
+                return nil
+            }
+        }
         guard modifierToggleState.processFlagsChanged(
             toggleRule: cachedConfig.english_toggle_key,
             keyCode: keyCode,
@@ -1793,6 +2343,15 @@ public final class ChimeEngineBridge {
         }
         if ok {
             cachedConfig = config
+            let usesCapsLock = (config.english_toggle_key == "caps_lock")
+            syncCapsLockDelayOverride(enabled: usesCapsLock)
+            if !usesCapsLock {
+                capsLockClearSweepTask?.cancel()
+                capsLockClearSweepTask = nil
+                capsLockToggleState.reset(
+                    initialCapsLockOn: ChimeHardwareCapsLock.getLockState() ?? false
+                )
+            }
             ChimeNetworkProxy.setProxyURL(config.network_proxy)
             CandidatePanel.shared.applyTheme(id: config.candidate_theme)
             StatusToastPanel.shared.applyTheme(id: config.candidate_theme)
@@ -1801,6 +2360,7 @@ public final class ChimeEngineBridge {
             RewriteManager.shared.syncIdleTimeout(idleSecs)
             CandidatePanel.shared.applyAppearance(config)
             StatusToastPanel.shared.applyAppearance(config)
+            syncMenuBarEnBadge()
         }
         return ok
     }
@@ -1837,6 +2397,7 @@ public final class ChimeEngineBridge {
         chime_reload_assets(handle)
         if let cfg = getConfig() {
             cachedConfig = cfg
+            syncCapsLockDelayOverride(enabled: cfg.english_toggle_key == "caps_lock")
             ChimeNetworkProxy.setProxyURL(cfg.network_proxy)
             CandidatePanel.shared.applyTheme(id: cfg.candidate_theme)
             StatusToastPanel.shared.applyTheme(id: cfg.candidate_theme)
@@ -1845,6 +2406,7 @@ public final class ChimeEngineBridge {
             RewriteManager.shared.syncIdleTimeout(idleSecs)
             CandidatePanel.shared.applyAppearance(cfg)
             StatusToastPanel.shared.applyAppearance(cfg)
+            syncMenuBarEnBadge()
         }
     }
 

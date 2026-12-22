@@ -8,6 +8,7 @@ struct ChimeKeyInput {
     let type: NSEvent.EventType
     let keyCode: UInt16
     let flags: NSEvent.ModifierFlags
+    let timestamp: TimeInterval
     let ascii: UInt8
     let charactersIgnoringModifiers: String?
     let isControlPeriod: Bool
@@ -95,6 +96,7 @@ struct ChimeKeyInput {
         self.type = type
         keyCode = event.keyCode
         flags = event.modifierFlags
+        timestamp = event.timestamp
         if type == .keyDown {
             let charsIgnoring = event.charactersIgnoringModifiers
             charactersIgnoringModifiers = charsIgnoring

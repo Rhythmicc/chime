@@ -56,7 +56,11 @@ public final class ChimeInputController: IMKInputController {
 
         let menu = NSMenu(title: "Chime")
 
-        let modeTitle = isEng ? "切换至中文输入模式 (中)   ⇧" : "切换至英文输入模式 (英)   ⇧"
+        let keyGlyph = ChimeEngineBridge.toggleKeyMenuSymbol(cfg.english_toggle_key)
+        let keySuffix = keyGlyph.isEmpty ? "" : "   \(keyGlyph)"
+        let modeTitle = isEng
+            ? "切换至中文输入模式 (中)\(keySuffix)"
+            : "切换至英文输入模式 (英)\(keySuffix)"
         let modeItem = NSMenuItem(
             title: modeTitle,
             action: #selector(toggleEnglishMode(_:)),
@@ -361,7 +365,9 @@ public final class ChimeInputController: IMKInputController {
                 let toggled = ChimeEngineBridge.shared.pollModifierToggle(
                     controllerKey: key,
                     keyCode: keyCode,
-                    flags: flags
+                    flags: flags,
+                    eventTimestamp: input.timestamp,
+                    source: "imk"
                 )
                 if toggled != nil {
                     isModeToggleToast = true
