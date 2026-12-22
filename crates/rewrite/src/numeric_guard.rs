@@ -145,6 +145,33 @@ pub fn contains_candidate_spoken_chinese_number(draft: &str) -> bool {
         {
             return true;
         }
+        if !is_zh_numeral_char(ch) && !ch.is_ascii_digit() {
+            continue;
+        }
+        // 6. Spoken multiplication / division expression (`八乘十四`, `三乘五`, `8乘四`,
+        //    `九除以三`), excluding bare classical magnitude heads (`千乘之国`, `千乘万骑`).
+        let is_bare_mag_head = matches!(ch, '百' | '千' | '万')
+            && (i == 0 || (!is_zh_numeral_char(chars[i - 1]) && !chars[i - 1].is_ascii_digit()));
+        if !is_bare_mag_head && i + 2 < n && chars[i + 1] == '乘' {
+            let rhs_idx = if i + 3 < n && chars[i + 2] == '以' {
+                i + 3
+            } else {
+                i + 2
+            };
+            if rhs_idx < n
+                && (is_zh_numeral_char(chars[rhs_idx]) || chars[rhs_idx].is_ascii_digit())
+            {
+                return true;
+            }
+        }
+        if !is_bare_mag_head
+            && i + 3 < n
+            && chars[i + 1] == '除'
+            && chars[i + 2] == '以'
+            && (is_zh_numeral_char(chars[i + 3]) || chars[i + 3].is_ascii_digit())
+        {
+            return true;
+        }
         if !is_zh_numeral_char(ch) {
             continue;
         }
@@ -978,5 +1005,25 @@ mod tests {
             verified_numeric_compression_slack("一共三千五百六十八条记录。", "一共3568条记录。"),
             3
         );
+    }
+
+    #[test]
+    fn detects_spoken_multiplication_and_division_while_ignoring_idioms() {
+        // 1. Exact reproduction (`八乘十四`) and single-digit siblings (`八乘四`, `三乘五`).
+        assert!(contains_candidate_spoken_chinese_number("八乘十四"));
+        assert!(contains_candidate_spoken_chinese_number("八乘四"));
+        assert!(contains_candidate_spoken_chinese_number("三乘五"));
+        assert!(contains_candidate_spoken_chinese_number("八乘以十四"));
+        // 2. Sibling mixed Arabic/Chinese and division expressions.
+        assert!(contains_candidate_spoken_chinese_number("8乘四"));
+        assert!(contains_candidate_spoken_chinese_number("九除以三"));
+        assert!(contains_candidate_spoken_chinese_number(
+            "尺寸是八乘十四厘米。"
+        ));
+        // 3. Boundary counter-examples: prose & classical idioms must NOT trigger Pass-2 ITN.
+        assert!(!contains_candidate_spoken_chinese_number("乘车去机场"));
+        assert!(!contains_candidate_spoken_chinese_number("乘风破浪"));
+        assert!(!contains_candidate_spoken_chinese_number("千乘之国"));
+        assert!(!contains_candidate_spoken_chinese_number("千乘万骑"));
     }
 }

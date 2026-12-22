@@ -565,6 +565,13 @@ public struct ChimeModifierToggleState: Sendable {
     private var modifierDownUptime: TimeInterval?
     private var modifierDownSide: UInt16?
     private var keyOrMouseDuringModifier: Bool = false
+    /// Tracks whether the target modifier (`Shift` / `Control`) was already held on the prior event,
+    /// preventing chord release tails (e.g., `Cmd+Shift+S` where `Cmd` lifts before `Shift`) from
+    /// arming a spurious fresh tap.
+    private var wasTargetDown: Bool = false
+    /// Set whenever another modifier (`Cmd` / `Opt` / `Ctrl`) or key/mouse activity taints the
+    /// active modifier hold; cleared only after the target modifier is completely released.
+    private var chordTainted: Bool = false
     private var lastProcessedFlagsUptime: TimeInterval = 0
     private var lastProcessedFlagsMask: UInt = 0
     private var lastModeToggleUptime: TimeInterval = 0
@@ -573,6 +580,11 @@ public struct ChimeModifierToggleState: Sendable {
 
     public mutating func noteNonModifierActivity() {
         keyOrMouseDuringModifier = true
+        if wasTargetDown {
+            chordTainted = true
+            modifierDownUptime = nil
+            modifierDownSide = nil
+        }
     }
 
     /// Processes a `.flagsChanged` event and returns `true` when a clean toggle tap occurred.
@@ -594,6 +606,9 @@ public struct ChimeModifierToggleState: Sendable {
 
         if toggleRule == "none" {
             modifierDownUptime = nil
+            modifierDownSide = nil
+            wasTargetDown = false
+            chordTainted = false
             return false
         }
 
@@ -622,8 +637,11 @@ public struct ChimeModifierToggleState: Sendable {
             flags.contains(.command) || flags.contains(.control) || flags.contains(.option)
         }
         if hasOtherMod {
+            chordTainted = true
             keyOrMouseDuringModifier = true
             modifierDownUptime = nil
+            modifierDownSide = nil
+            wasTargetDown = flags.contains(targetFlag)
             return false
         }
 
@@ -641,6 +659,23 @@ public struct ChimeModifierToggleState: Sendable {
         let targetDown = flags.contains(targetFlag)
 
         if targetDown {
+            // If the target modifier was ALREADY held during a chord (e.g. `Cmd+Shift+S` where
+            // `Cmd` releases slightly before `Shift`), or if this `.flagsChanged` originated from
+            // a non-target key releasing (`keyCode` != target left/right), never arm a fresh tap!
+            let isNonTargetKeyEvent = keyCode != 0
+                && keyCode != 0xFFFF
+                && keyCode != leftKeyCode
+                && keyCode != rightKeyCode
+            if wasTargetDown || chordTainted || isNonTargetKeyEvent {
+                wasTargetDown = true
+                chordTainted = true
+                modifierDownUptime = nil
+                modifierDownSide = nil
+                keyOrMouseDuringModifier = true
+                return false
+            }
+
+            wasTargetDown = true
             let detectedSide: UInt16 = if keyCode == leftKeyCode || isLeftDeviceBit {
                 leftKeyCode
             } else if keyCode == rightKeyCode || isRightDeviceBit {
@@ -662,18 +697,27 @@ public struct ChimeModifierToggleState: Sendable {
                 keyOrMouseDuringModifier = false
             } else {
                 modifierDownUptime = nil
+                modifierDownSide = nil
                 keyOrMouseDuringModifier = true
+                chordTainted = true
             }
             return false
         }
 
-        // Target modifier was just released (`!targetDown`).
-        guard let downTs = modifierDownUptime else {
-            return false
-        }
+        // Target modifier (and all other modifiers) are now released: always clear press-cycle state
+        // so a completed shortcut like `Cmd+S` never blocks a subsequent deliberate Shift tap.
+        let downTs = modifierDownUptime
         let prevSide = modifierDownSide ?? 0
+        let tainted = chordTainted || keyOrMouseDuringModifier
+        wasTargetDown = false
+        chordTainted = false
         modifierDownUptime = nil
         modifierDownSide = nil
+        keyOrMouseDuringModifier = false
+
+        guard let downTs, !tainted else {
+            return false
+        }
 
         if keyCode != 0 && keyCode != 0xFFFF && keyCode != leftKeyCode && keyCode != rightKeyCode {
             return false
@@ -685,7 +729,7 @@ public struct ChimeModifierToggleState: Sendable {
             return false
         }
 
-        let cleanTap = !keyOrMouseDuringModifier && (now - downTs) < 0.35
+        let cleanTap = (now - downTs) < 0.35
         guard cleanTap else { return false }
         // Hard 150ms toggle cooldown prevents double-firing across IMK + GlobalMonitor IPC.
         guard (now - lastModeToggleUptime) >= 0.15 else { return false }

@@ -99,7 +99,8 @@ pub fn clean_transcript_with_style(raw: &str, style: VoiceOutputStyle) -> String
         trimmed.to_string()
     };
     let with_dotted = normalize_spoken_dotted_numbers(&base);
-    normalize_ascii_prefix_zh_digits(&with_dotted)
+    let with_prefix = normalize_ascii_prefix_zh_digits(&with_dotted);
+    normalize_spoken_arithmetic_dimensions(&with_prefix)
 }
 
 /// Structural precedence tier for sentence & clause punctuation (shared single source of truth
@@ -721,7 +722,162 @@ pub(crate) fn normalize_bilingual_technical_itn(input: &str) -> String {
     let dotted = normalize_spoken_dotted_numbers(input);
     let pct = normalize_spoken_chinese_percents(&dotted);
     let zh_tech = normalize_chinese_int_before_ascii_unit(&pct);
-    normalize_ascii_prefix_zh_digits(&zh_tech)
+    let prefix = normalize_ascii_prefix_zh_digits(&zh_tech);
+    normalize_spoken_arithmetic_dimensions(&prefix)
+}
+
+/// [MODEL-GRADUATION SCAFFOLD -> Rewrite-LoRA v17]
+/// Retirement criterion: remove once `Rewrite-LoRA v17+` handles spoken multiplication/dimension
+/// and division expressions (`八乘十四 -> 8×14`, `三乘五 -> 3×5`, `一千九百二十乘一千零八十 ->
+/// 1920×1080`, `一百除以四 -> 100÷4`) with >=98% accuracy and zero false positives across `chime
+/// replay-gate`.
+///
+/// Converts strictly unambiguous `<number> 乘(以) <number>` (`→ ×`) and `<number> 除以 <number>`
+/// (`→ ÷`) expressions (supporting Chinese, Arabic, decimals, and chained dimensions like
+/// `三乘四乘五 → 3×4×5`), while rejecting classical idioms/prose (`千乘之国`, `千乘万骑`, `乘车`).
+fn normalize_spoken_arithmetic_dimensions(input: &str) -> String {
+    if !input.contains('乘') && !input.contains("除以") {
+        return input.to_string();
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+
+    while i < n {
+        let prev_is_num_char = i > 0
+            && (chars[i - 1].is_ascii_digit()
+                || matches!(
+                    chars[i - 1],
+                    '零' | '〇'
+                        | '一'
+                        | '幺'
+                        | '二'
+                        | '两'
+                        | '三'
+                        | '四'
+                        | '五'
+                        | '六'
+                        | '七'
+                        | '八'
+                        | '九'
+                        | '十'
+                        | '百'
+                        | '千'
+                        | '万'
+                ));
+        if !prev_is_num_char && let Some((first_num, mut cursor)) = parse_arith_operand(&chars, i) {
+            let mut expr = first_num;
+            let mut matched_op = false;
+            loop {
+                let mut op_pos = cursor;
+                if op_pos < n && chars[op_pos] == ' ' {
+                    op_pos += 1;
+                }
+                let (symbol, after_op) =
+                    if op_pos + 1 < n && chars[op_pos] == '乘' && chars[op_pos + 1] == '以' {
+                        ('×', op_pos + 2)
+                    } else if op_pos < n && chars[op_pos] == '乘' {
+                        ('×', op_pos + 1)
+                    } else if op_pos + 1 < n && chars[op_pos] == '除' && chars[op_pos + 1] == '以'
+                    {
+                        ('÷', op_pos + 2)
+                    } else {
+                        break;
+                    };
+                let mut rhs_pos = after_op;
+                if rhs_pos < n && chars[rhs_pos] == ' ' {
+                    rhs_pos += 1;
+                }
+                if let Some((rhs_num, next_cursor)) = parse_arith_operand(&chars, rhs_pos) {
+                    expr.push(symbol);
+                    expr.push_str(&rhs_num);
+                    cursor = next_cursor;
+                    matched_op = true;
+                } else {
+                    break;
+                }
+            }
+            if matched_op {
+                out.push_str(&expr);
+                i = cursor;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn parse_arith_operand(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let n = chars.len();
+    if start >= n {
+        return None;
+    }
+    // 1. Arabic integer or decimal (`8`, `14`, `1920`, `3.5`).
+    if chars[start].is_ascii_digit() {
+        let mut end = start;
+        while end < n && chars[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end + 1 < n && chars[end] == '.' && chars[end + 1].is_ascii_digit() {
+            end += 1;
+            while end < n && chars[end].is_ascii_digit() {
+                end += 1;
+            }
+        }
+        let s: String = chars[start..end].iter().collect();
+        return Some((s, end));
+    }
+    // 2. Spoken Chinese integer or decimal (`八`, `十四`, `一千九百二十`, `三点五`).
+    // Reject bare magnitude heads (`百`, `千`, `万`) without a leading digit so classical idioms
+    // such as `千乘之国` / `千乘万骑` / `万乘之尊` can never match.
+    if matches!(chars[start], '百' | '千' | '万') {
+        return None;
+    }
+    let (int_val, mut end) = parse_zh_int_value(chars, start)?;
+    // Reject ambiguous approximation digit pairs (`两三`, `三四`) without a positional unit.
+    let int_slice = &chars[start..end];
+    let has_unit = int_slice
+        .iter()
+        .any(|&c| matches!(c, '十' | '百' | '千' | '万'));
+    if !has_unit && int_slice.len() >= 2 && int_slice.contains(&'两') {
+        return None;
+    }
+    let mut formatted = int_val.to_string();
+    if end + 1 < n && chars[end] == '点' {
+        let frac_start = end + 1;
+        let mut frac_end = frac_start;
+        let mut frac = String::new();
+        while frac_end < n {
+            let d = match chars[frac_end] {
+                '零' | '〇' => Some('0'),
+                '一' | '幺' => Some('1'),
+                '二' | '两' => Some('2'),
+                '三' => Some('3'),
+                '四' => Some('4'),
+                '五' => Some('5'),
+                '六' => Some('6'),
+                '七' => Some('7'),
+                '八' => Some('8'),
+                '九' => Some('9'),
+                _ => None,
+            };
+            if let Some(ch) = d {
+                frac.push(ch);
+                frac_end += 1;
+            } else {
+                break;
+            }
+        }
+        if !frac.is_empty() {
+            formatted.push('.');
+            formatted.push_str(&frac);
+            end = frac_end;
+        }
+    }
+    Some((formatted, end))
 }
 
 /// Converts single-letter uppercase/version ASCII technical designators followed by spoken Chinese
@@ -1531,6 +1687,71 @@ mod tests {
                 "我们明天下午五点开个小会，看看这两句，从第一性原理出发，one of two people。"
             ),
             "我们明天下午五点开个小会，看看这两句，从第一性原理出发，one of two people。"
+        );
+    }
+
+    #[test]
+    fn spoken_arithmetic_dimensions_itn_handles_exact_chained_mixed_and_guards_idioms() {
+        // 1. Exact reproduction (`八乘十四`) + full-sentence + explicit `乘以`.
+        assert_eq!(super::normalize_bilingual_technical_itn("八乘十四"), "8×14");
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("尺寸是八乘十四厘米。"),
+            "尺寸是8×14厘米。"
+        );
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("八乘以十四"),
+            "8×14"
+        );
+
+        // 2. Siblings: single-digit, chained dimensions, large resolutions, decimals, mixed
+        //    Arabic/Chinese, and spoken division.
+        assert_eq!(super::normalize_bilingual_technical_itn("三乘五"), "3×5");
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("三乘四乘五"),
+            "3×4×5"
+        );
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("分辨率一千九百二十乘一千零八十"),
+            "分辨率1920×1080"
+        );
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("三点五乘两点二"),
+            "3.5×2.2"
+        );
+        assert_eq!(super::normalize_bilingual_technical_itn("8乘十四"), "8×14");
+        assert_eq!(super::normalize_bilingual_technical_itn("八乘14"), "8×14");
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("一百除以四等于二十五"),
+            "100÷4等于二十五"
+        );
+
+        // 3. Boundary counter-examples: classical idioms, prose, and ambiguous `两三` stay intact.
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("千乘之国"),
+            "千乘之国"
+        );
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("千乘万骑"),
+            "千乘万骑"
+        );
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("乘坐地铁去机场"),
+            "乘坐地铁去机场"
+        );
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("乘风破浪"),
+            "乘风破浪"
+        );
+        assert_eq!(
+            super::normalize_bilingual_technical_itn("两三乘四"),
+            "两三乘四"
+        );
+
+        // 4. Cross-layer: `LightClean` normalizes immediately while `Raw` preserves verbatim text.
+        assert_eq!(clean_transcript("八乘十四"), "8×14");
+        assert_eq!(
+            clean_transcript_with_style("八乘十四", VoiceOutputStyle::Raw),
+            "八乘十四"
         );
     }
 }

@@ -313,7 +313,7 @@ public final class CandidatePanel: NSPanel {
             backing: .buffered,
             defer: true
         )
-        self.level = .popUpMenu
+        self.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2)
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = true
@@ -943,7 +943,7 @@ public final class StatusToastPanel: NSPanel {
             backing: .buffered,
             defer: true
         )
-        self.level = .popUpMenu
+        self.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2)
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = true

@@ -1004,4 +1004,45 @@ final class ClientInputTests: XCTestCase {
         XCTAssertEqual(remaining.count, 2)
         XCTAssertFalse(remaining.contains(where: { ($0["Bundle ID"] as? String) == chimeId }))
     }
+
+    func testModifierToggleRejectsCmdShiftChordTailReleaseAndRecoversCleanly() {
+        let leftShiftFlags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | 0x0002)
+        let leftCtrlFlags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.control.rawValue | 0x0001)
+        let cmdShiftFlags: NSEvent.ModifierFlags = [.command, .shift]
+        let cmdCtrlFlags: NSEvent.ModifierFlags = [.command, .control]
+
+        // 1. Exact reproduction (`Cmd+Shift+S` Save As): Command lifts slightly before Shift.
+        //    The chord-tail event (`keyCode=0x37`, `flags=[.shift]`) MUST NOT arm a fresh Shift tap
+        //    and releasing Shift afterwards MUST NOT silently flip Chime into English mode.
+        var state = ChimeModifierToggleState()
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x37, flags: [.command], now: 100.00))
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x38, flags: cmdShiftFlags, now: 100.03))
+        state.noteNonModifierActivity() // `S` keyDown while Save As shortcut fires
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x37, flags: leftShiftFlags, now: 100.12))
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x38, flags: [], now: 100.18))
+
+        // 2. Sibling 1: Shift pressed first, then Command (`Shift+Cmd+S` without keyDown delivered
+        //    to IME because host app intercepted the menu shortcut), Command lifts before Shift.
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x38, flags: leftShiftFlags, now: 101.00))
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x37, flags: cmdShiftFlags, now: 101.04))
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x37, flags: leftShiftFlags, now: 101.10))
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x38, flags: [], now: 101.15))
+
+        // 3. Sibling 2: `both_control` with `Cmd+Ctrl+F` (fullscreen) releasing Command before Control.
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_control", keyCode: 0x37, flags: [.command], now: 102.00))
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_control", keyCode: 0x3B, flags: cmdCtrlFlags, now: 102.04))
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_control", keyCode: 0x37, flags: leftCtrlFlags, now: 102.11))
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_control", keyCode: 0x3B, flags: [], now: 102.16))
+
+        // 4. Boundary & recovery: clean Shift tap right after `Cmd+Shift+S` or `Cmd+S` MUST still toggle.
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x38, flags: leftShiftFlags, now: 103.00))
+        XCTAssertTrue(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x38, flags: [], now: 103.10))
+
+        // `Cmd+S` (unrelated non-target modifier) followed immediately by clean Shift tap.
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x37, flags: [.command], now: 104.00))
+        state.noteNonModifierActivity()
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x37, flags: [], now: 104.08))
+        XCTAssertFalse(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x38, flags: leftShiftFlags, now: 104.20))
+        XCTAssertTrue(state.processFlagsChanged(toggleRule: "both_shift", keyCode: 0x38, flags: [], now: 104.28))
+    }
 }
