@@ -238,6 +238,18 @@ impl ChimeEngine {
         ncands: Vec<chime_neural::NeuralBeamCandidate>,
     ) -> Vec<Candidate> {
         let lower_raw = raw_clone.to_ascii_lowercase();
+        let lookup_raw: String = if lower_raw.contains('\'')
+            && self.user_store.lookup_custom_phrases(&lower_raw).is_empty()
+        {
+            let stripped: String = lower_raw.chars().filter(|&c| c != '\'').collect();
+            if !stripped.is_empty() && !chime_phonetics::is_valid_syllable(&stripped) {
+                stripped
+            } else {
+                lower_raw.clone()
+            }
+        } else {
+            lower_raw.clone()
+        };
         let is_single_syl_ctx = !effective_left.trim().is_empty()
             && self.config.scheme == ShuangpinScheme::Full
             && !raw_clone.contains('\'')
@@ -311,8 +323,12 @@ impl ChimeEngine {
                     .copied()
                     .unwrap_or(-6.0);
                 let user_habit = if nc.is_exact || abbreviated {
-                    self.user_store
-                        .score_boost(&lower_raw, &nc.text, app_bundle_id, now_epoch_secs)
+                    self.user_store.score_boost(
+                        &lookup_raw,
+                        &nc.text,
+                        app_bundle_id,
+                        now_epoch_secs,
+                    )
                 } else {
                     0.0
                 };
@@ -338,7 +354,7 @@ impl ChimeEngine {
             } else {
                 let habit_bonus = if (nc.is_exact || abbreviated) && nc.text.chars().count() >= 2 {
                     (self.user_store.score_boost(
-                        &lower_raw,
+                        &lookup_raw,
                         &nc.text,
                         app_bundle_id,
                         now_epoch_secs,
@@ -394,10 +410,10 @@ impl ChimeEngine {
             }
             let auth = self
                 .user_store
-                .candidate_authority(&lower_raw, text, now_epoch_secs);
+                .candidate_authority(&lookup_raw, text, now_epoch_secs);
             let is_user_dict =
                 self.lexicon
-                    .is_user_dict_match(&lower_raw, text, self.config.scheme);
+                    .is_user_dict_match(&lookup_raw, text, self.config.scheme);
             if auth.neg_rej_count > auth.neg_pref_count {
                 #[allow(clippy::cast_precision_loss)]
                 let penalty = 0.80 * (auth.neg_rej_count.min(4) as f32);
@@ -410,6 +426,18 @@ impl ChimeEngine {
                     + 0.50
                     + 0.25 * (auth.neg_pref_count.min(6) as f32)
                     + weight_bonus * 0.20;
+                return (Some(floor), 0.0);
+            }
+            // Newly coined OOV personal phrases (e.g. a personal name absent from `core.imedict`):
+            // `BI-12L` naturally penalizes unseen character combinations, so 1 recent commit
+            // (`decayed_weight >= 0.65`, ~8.7 days) lifts the OOV phrase without altering
+            // contextual disambiguation for in-dictionary homophones.
+            if auth.is_custom_phrase
+                && auth.commit_count >= 1
+                && auth.decayed_weight >= 0.65
+                && crate::voice_bridge::is_oov_personal_cjk_phrase(&self.lexicon, text)
+            {
+                let floor = best_neural_score + 0.35 + weight_bonus * 0.15;
                 return (Some(floor), 0.0);
             }
             if (auth.commit_count >= 5 && auth.decayed_weight >= 2.0)
@@ -510,8 +538,12 @@ impl ChimeEngine {
                 && (merged_full[0].score - merged_full[1].score) <= 2.25;
             let protected_lead = merged_full
                 .iter()
-                .take_while(|c| protected_texts.contains(&c.text))
-                .count();
+                .enumerate()
+                .filter(|(_, c)| protected_texts.contains(&c.text))
+                .map(|(i, _)| i + 1)
+                .max()
+                .unwrap_or(0)
+                .min(4);
             // For short 2-3 syllable queries (e.g. Xiaohe `mgnq -> 蒙牛`), keep up to 3 exact
             // full-span candidates ahead of single-character partials so valid homophones never
             // vanish off Page 1/Page 2 (GitHub #100 comment).

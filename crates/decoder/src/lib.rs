@@ -1067,16 +1067,44 @@ impl LatticeDecoder {
         // earlier picks as `Exact` candidates, outranking the lexicon (and surviving the
         // `single_letter_shortcuts` switch being turned off). Lone initials are ranked through
         // the habit boost on their `Abbreviation` edges instead.
-        let custom_phrases: &[(String, f32)] = if ctx.is_lone_initial(&lower_all) {
-            &[]
+        let stripped_custom_key: String = if lower_all.contains('\'') {
+            lower_all.chars().filter(|&c| c != '\'').collect()
         } else {
-            user_store.lookup_custom_phrases(&lower_all)
+            String::new()
         };
+        let (custom_lookup_key, custom_phrases): (&str, &[(String, f32)]) =
+            if ctx.is_lone_initial(&lower_all) {
+                (lower_all.as_str(), &[])
+            } else {
+                let direct = user_store.lookup_custom_phrases(&lower_all);
+                if direct.is_empty()
+                    && !stripped_custom_key.is_empty()
+                    && !chime_phonetics::is_valid_syllable(&stripped_custom_key)
+                {
+                    (
+                        stripped_custom_key.as_str(),
+                        user_store.lookup_custom_phrases(&stripped_custom_key),
+                    )
+                } else {
+                    (lower_all.as_str(), direct)
+                }
+            };
         for (surf, weight) in custom_phrases {
+            if is_single_syllable_input && surf.chars().count() > 1 {
+                continue;
+            }
             if !full_candidates.iter().any(|c| c.text == *surf) {
+                let boost = user_store
+                    .score_boost(
+                        custom_lookup_key,
+                        surf,
+                        ctx.app_bundle_id,
+                        ctx.now_epoch_secs,
+                    )
+                    .clamp(0.0, 2.5);
                 full_candidates.push(Candidate {
                     text: surf.clone(),
-                    score: -2.0 + (1.0 + weight).ln(),
+                    score: -1.6 + (1.0 + weight).ln() + boost * 0.45,
                     kind: MatchKind::Exact,
                     consumed_bytes: n,
                 });
@@ -1439,7 +1467,7 @@ impl LatticeDecoder {
             .first()
             .map_or(0, |c| c.text.chars().count());
         if !is_single_syllable_input {
-            let has_user_coined = !user_store.lookup_custom_phrases(&lower_all).is_empty();
+            let has_user_coined = !custom_phrases.is_empty();
             let has_slot2_completion = full_candidates
                 .get(1)
                 .is_some_and(|c| c.kind == MatchKind::Completion);
