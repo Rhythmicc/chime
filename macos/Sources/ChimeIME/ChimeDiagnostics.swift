@@ -5,8 +5,11 @@ import Foundation
 import InputMethodKit
 
 /// Pure range planner for querying surrounding document text from an `IMKTextInput` client
-/// without ever requesting an out-of-bounds `NSRange` (e.g., at document end in Apple Notes
-/// TextKit 2 or legacy editors like Doit that throw `NSRangeException` on out-of-bounds reads).
+/// without probing past a self-consistent reported document length (e.g., at document end in
+/// Apple Notes TextKit 2 or legacy editors like Doit that throw `NSRangeException` on
+/// out-of-bounds reads). Some clients under-report `length()` relative to `selectedRange`; that
+/// contradictory length is treated as unknown so the legacy caret-relative left read is
+/// preserved (GitHub #123).
 public struct ChimeSurroundingRange: Equatable, Sendable {
     public let leftRange: NSRange?
     public let rightRange: NSRange?
@@ -22,8 +25,14 @@ public struct ChimeSurroundingRange: Equatable, Sendable {
             return nil
         }
         let safeSelLen = (selection.length == NSNotFound || selection.length < 0) ? 0 : selection.length
-        let hasKnownDocLen = documentLength.map { $0 != NSNotFound && $0 >= 0 } ?? false
-        let docLen = hasKnownDocLen ? (documentLength ?? 0) : Int.max
+        // Some IMK clients (Electron/Chromium and chat apps such as WeChat) return `length() == 0`
+        // while reporting a valid non-zero `selectedRange.location`. A reported length that
+        // contradicts the caret position cannot be trusted; treat it as unknown so we do not clamp
+        // the caret to 0 and erase the surrounding left context (GitHub #123).
+        let reportedDocLen = documentLength ?? NSNotFound
+        let hasKnownDocLen = reportedDocLen != NSNotFound && reportedDocLen >= 0
+            && selection.location <= reportedDocLen
+        let docLen = hasKnownDocLen ? reportedDocLen : Int.max
 
         let clampedLoc = min(max(selection.location, 0), docLen)
         let leftRange: NSRange?

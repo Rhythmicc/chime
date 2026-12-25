@@ -577,6 +577,25 @@ final class ClientInputTests: XCTestCase {
                 clearLeftContext: false
             )
         )
+
+        // 7. Clients that under-report `length()` as 0 (or a value smaller than the caret) while
+        //    returning a valid non-zero `selectedRange.location` must still read the left context.
+        //    Treating the contradictory length as known clamps the caret to 0 and drops left text
+        //    (Electron/Chromium, WeChat, DSH; GitHub #123).
+        for reportedDocLen in [0, 4] {
+            let underReported = ChimeSurroundingRange.compute(
+                selection: NSRange(location: 12, length: 0),
+                documentLength: reportedDocLen
+            )
+            XCTAssertEqual(
+                underReported,
+                ChimeSurroundingRange(
+                    leftRange: NSRange(location: 0, length: 12),
+                    rightRange: nil,
+                    clearLeftContext: false
+                )
+            )
+        }
     }
 
     func testKeyInputAsciiFallbackHandlesEmptyOrNonAsciiCharactersFromSandboxedClients() {
