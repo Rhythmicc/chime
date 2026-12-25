@@ -1067,23 +1067,18 @@ impl LatticeDecoder {
         // earlier picks as `Exact` candidates, outranking the lexicon (and surviving the
         // `single_letter_shortcuts` switch being turned off). Lone initials are ranked through
         // the habit boost on their `Abbreviation` edges instead.
-        let stripped_custom_key: String = if lower_all.contains('\'') {
-            lower_all.chars().filter(|&c| c != '\'').collect()
-        } else {
-            String::new()
-        };
+        let folded_custom_key = chime_phonetics::fold_oov_apostrophes(&lower_all, ctx.scheme);
         let (custom_lookup_key, custom_phrases): (&str, &[(String, f32)]) =
             if ctx.is_lone_initial(&lower_all) {
                 (lower_all.as_str(), &[])
             } else {
                 let direct = user_store.lookup_custom_phrases(&lower_all);
                 if direct.is_empty()
-                    && !stripped_custom_key.is_empty()
-                    && !chime_phonetics::is_valid_syllable(&stripped_custom_key)
+                    && let Some(ref folded) = folded_custom_key
                 {
                     (
-                        stripped_custom_key.as_str(),
-                        user_store.lookup_custom_phrases(&stripped_custom_key),
+                        folded.as_str(),
+                        user_store.lookup_custom_phrases(folded.as_str()),
                     )
                 } else {
                     (lower_all.as_str(), direct)
@@ -1104,7 +1099,7 @@ impl LatticeDecoder {
                     .clamp(0.0, 2.5);
                 full_candidates.push(Candidate {
                     text: surf.clone(),
-                    score: -1.6 + (1.0 + weight).ln() + boost * 0.45,
+                    score: -2.0 + (1.0 + weight).ln() + boost * 0.45,
                     kind: MatchKind::Exact,
                     consumed_bytes: n,
                 });

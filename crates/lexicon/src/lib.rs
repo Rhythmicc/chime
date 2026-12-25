@@ -40,7 +40,7 @@ pub use crate::{
         ConsolidatedEntity, ENTITY_CONSOLIDATION_INTERVAL_SECS, ENTITY_CONSOLIDATION_VERSION,
         EntityConsolidationReport, PersonalCandidateAuthority, TypingSample, UserHabit, UserStore,
         UserSyncAppAffinity, UserSyncBigram, UserSyncHabit, UserSyncImportReport,
-        UserSyncNegativeFeedback, UserSyncSnapshot,
+        UserSyncNegativeFeedback, UserSyncSnapshot, is_personal_entity_particle,
     },
     variants::{DEFAULT_VARIANT_RULES, VariantNormalizer},
 };
@@ -709,6 +709,112 @@ impl Lexicon {
             layer.lookup_exact_into(syllables, limit, &mut raw);
         }
         Self::merge_dedup_sorted(raw, limit)
+    }
+
+    /// Zero-allocation exact lookup of `surface` under `syllables` across the dynamic overlay and
+    /// static `.imedict` layers (excluding user-imported dictionary packs).
+    #[must_use]
+    pub fn lookup_exact_static_surface_log_prob(
+        &self,
+        syllables: &[SyllableId],
+        surface: &str,
+    ) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        if let Some(ov) = self.exact_map.get(syllables) {
+            for e in ov {
+                if e.surface == surface {
+                    best = Some(best.map_or(e.log_prob, |b| b.max(e.log_prob)));
+                }
+            }
+        }
+        for (layer, &is_user) in self
+            .compiled_layers
+            .iter()
+            .zip(self.compiled_layer_is_user.iter())
+        {
+            if is_user {
+                continue;
+            }
+            if let Some(lp) = layer.lookup_exact_surface_log_prob(syllables, surface) {
+                best = Some(best.map_or(lp, |b| b.max(lp)));
+            }
+        }
+        best
+    }
+
+    /// Zero-allocation lookup of a pure-CJK surface (`1..=6` chars) across all heteronym readings
+    /// in static lexicon layers (excluding user-imported `.imedict` packs).
+    ///
+    /// Enumerating per-character Mandarin readings via stack buffers avoids misclassifying
+    /// polyphonic in-dictionary words (e.g. `银行` `yin hang`, `重庆` `chong qing`, `会计`
+    /// `kuai ji`, `长大` `zhang da`) as OOV personal names.
+    #[must_use]
+    pub fn lookup_cjk_static_log_prob(&self, surface: &str) -> Option<f32> {
+        use pinyin::ToPinyinMulti;
+        const MAX_COMBOS: usize = 32;
+
+        let mut per_char: [[SyllableId; 4]; 6] = [[SyllableId(0); 4]; 6];
+        let mut per_char_len: [usize; 6] = [0; 6];
+        let mut char_count = 0usize;
+        for ch in surface.chars() {
+            if char_count >= 6 {
+                return None;
+            }
+            let multi = ch.to_pinyin_multi()?;
+            let mut k = 0usize;
+            for py in multi {
+                if let Some(sid) = lookup_syllable(py.plain())
+                    && !per_char[char_count][..k].contains(&sid)
+                {
+                    per_char[char_count][k] = sid;
+                    k += 1;
+                    if k == 4 {
+                        break;
+                    }
+                }
+            }
+            if k == 0 {
+                return None;
+            }
+            per_char_len[char_count] = k;
+            char_count += 1;
+        }
+        if char_count == 0 {
+            return None;
+        }
+
+        let mut query = [SyllableId(0); 6];
+        let mut indices = [0usize; 6];
+        let mut best: Option<f32> = None;
+        let mut visited = 0usize;
+
+        loop {
+            for i in 0..char_count {
+                query[i] = per_char[i][indices[i]];
+            }
+            if let Some(lp) =
+                self.lookup_exact_static_surface_log_prob(&query[..char_count], surface)
+            {
+                best = Some(best.map_or(lp, |b| b.max(lp)));
+            }
+            visited += 1;
+            if visited >= MAX_COMBOS {
+                break;
+            }
+            let mut pos = char_count;
+            while pos > 0 {
+                pos -= 1;
+                indices[pos] += 1;
+                if indices[pos] < per_char_len[pos] {
+                    break;
+                }
+                indices[pos] = 0;
+                if pos == 0 {
+                    return best;
+                }
+            }
+        }
+        best
     }
 
     /// Returns true if any word or verse strictly longer than `prefix` starts with `prefix`.

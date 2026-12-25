@@ -21,6 +21,40 @@ use crate::{
     },
 };
 
+/// Grammatical particles and pronouns excluded from personal-entity promotion and OOV personal
+/// phrase protection. Intentionally permits real personal-name characters such as `'一'`, `'可'`,
+/// `'以'`, `'来'`, and `'小'` (`张一鸣`, `王一博`, `陈可欣`, `高以翔`, `王小明`).
+#[must_use]
+pub const fn is_personal_entity_particle(c: char) -> bool {
+    matches!(
+        c,
+        '的' | '了'
+            | '是'
+            | '在'
+            | '我'
+            | '你'
+            | '他'
+            | '她'
+            | '它'
+            | '这'
+            | '那'
+            | '就'
+            | '都'
+            | '也'
+            | '很'
+            | '不'
+            | '有'
+            | '没'
+            | '和'
+            | '把'
+            | '被'
+            | '吗'
+            | '呢'
+            | '吧'
+            | '啊'
+    )
+}
+
 /// Per-word dynamic statistics learned from user commits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserHabit {
@@ -1212,35 +1246,7 @@ impl UserStore {
             if !all_cjk {
                 continue;
             }
-            if surface.chars().any(|c| {
-                matches!(
-                    c,
-                    '的' | '了'
-                        | '是'
-                        | '在'
-                        | '我'
-                        | '你'
-                        | '他'
-                        | '她'
-                        | '它'
-                        | '这'
-                        | '那'
-                        | '就'
-                        | '都'
-                        | '也'
-                        | '很'
-                        | '不'
-                        | '有'
-                        | '没'
-                        | '和'
-                        | '把'
-                        | '被'
-                        | '吗'
-                        | '呢'
-                        | '吧'
-                        | '啊'
-                )
-            }) {
+            if surface.chars().any(is_personal_entity_particle) {
                 continue;
             }
             let w = Self::decay_weight(habit.weight, habit.last_used_epoch_secs, now_secs);

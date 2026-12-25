@@ -81,6 +81,21 @@ pub fn is_valid_syllable(s: &str) -> bool {
     lookup_syllable(s).is_some()
 }
 
+/// Folds syllable-separator apostrophes for multi-syllable Full Pinyin queries (e.g.
+/// `"zhang'xiao'san"` -> `Some("zhangxiaosan")`), returning `None` for Shuangpin schemes,
+/// inputs without `'`, or ambiguous single-syllable collisions such as `"xi'an"` -> `"xian"`.
+#[must_use]
+pub fn fold_oov_apostrophes(lower_raw: &str, scheme: crate::ShuangpinScheme) -> Option<String> {
+    if scheme != crate::ShuangpinScheme::Full || !lower_raw.contains('\'') {
+        return None;
+    }
+    let stripped: String = lower_raw.chars().filter(|&c| c != '\'').collect();
+    if stripped.is_empty() || is_valid_syllable(&stripped) {
+        return None;
+    }
+    Some(stripped)
+}
+
 /// Returns `true` if `s` is a non-empty strict prefix of at least one canonical Mandarin Pinyin
 /// syllable (e.g. `"zh"`, `"zho"`, `"zhon"`, `"tia"`, `"xua"`, `"qion"`, `"g"`).
 #[must_use]

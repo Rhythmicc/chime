@@ -828,20 +828,7 @@ fn is_ordinary_english_prose_or_typo(lexicon: &Lexicon, tok: &str) -> bool {
 }
 
 fn lexicon_cjk_unigram_log_prob(lexicon: &Lexicon, surface: &str) -> Option<f32> {
-    let empty_overrides: HashMap<&str, &str> = HashMap::new();
-    let py = chime_lexicon::annotate_chinese_word(surface, &empty_overrides)?;
-    let syls: Vec<chime_phonetics::SyllableId> = py
-        .split_whitespace()
-        .filter_map(chime_phonetics::lookup_syllable)
-        .collect();
-    if syls.len() != surface.chars().count() {
-        return None;
-    }
-    lexicon
-        .lookup_exact(&syls)
-        .into_iter()
-        .find(|e| e.surface == surface)
-        .map(|e| e.log_prob)
+    lexicon.lookup_cjk_static_log_prob(surface)
 }
 
 fn is_common_cjk_discourse_stopword(s: &str) -> bool {
@@ -1022,71 +1009,43 @@ fn entity_information_score(lexicon: &Lexicon, surface: &str) -> f32 {
     lexicon_cjk_unigram_log_prob(lexicon, trimmed).map_or(7.5, |lp| (-lp).clamp(1.0, 9.0))
 }
 
-/// Grammatical particles and pronouns excluded from OOV personal-entity promotion and
-/// char-by-char name stitching (aligned 1:1 with `UserStore::matching_personal_entities`).
-/// Intentionally permits real personal-name characters such as `'一'`, `'可'`, `'以'`, `'来'`,
-/// and `'小'` (`张一鸣`, `王一博`, `陈可欣`, `高以翔`, `王小明`).
-pub(crate) const fn is_personal_entity_particle(c: char) -> bool {
-    matches!(
-        c,
-        '的' | '了'
-            | '是'
-            | '在'
-            | '我'
-            | '你'
-            | '他'
-            | '她'
-            | '它'
-            | '这'
-            | '那'
-            | '就'
-            | '都'
-            | '也'
-            | '很'
-            | '不'
-            | '有'
-            | '没'
-            | '和'
-            | '把'
-            | '被'
-            | '吗'
-            | '呢'
-            | '吧'
-            | '啊'
-    )
-}
-
 /// Returns `true` when `surface` is a concise (`2..=6` char) pure-CJK phrase absent from the
-/// static lexicon (`core.imedict`), free of grammatical particles/pronouns, and (for `4..=6`
-/// chars) not trivially decomposable into everyday high-frequency multi-char dictionary words.
+/// static lexicon (`core.imedict`, checked across all heteronym readings), free of grammatical
+/// particles/pronouns, and (for `4..=6` chars) not trivially decomposable into everyday
+/// high-frequency multi-char dictionary words. Runs with zero heap allocations.
 pub(crate) fn is_oov_personal_cjk_phrase(lexicon: &Lexicon, surface: &str) -> bool {
     const COMMON_WORD_LOG_PROB: f32 = -5.20;
     let trimmed = surface.trim();
-    let chars: Vec<char> = trimmed.chars().collect();
-    let char_count = chars.len();
-    if !(2..=6).contains(&char_count)
-        || !chars.iter().all(|c| ('\u{4E00}'..='\u{9FA5}').contains(c))
-    {
+    let mut bounds = [0usize; 7];
+    let mut char_count = 0usize;
+    for (byte_idx, ch) in trimmed.char_indices() {
+        if char_count >= 6
+            || !('\u{4E00}'..='\u{9FA5}').contains(&ch)
+            || chime_lexicon::is_personal_entity_particle(ch)
+        {
+            return false;
+        }
+        bounds[char_count] = byte_idx;
+        char_count += 1;
+    }
+    if char_count < 2 || is_common_cjk_discourse_stopword(trimmed) {
         return false;
     }
-    if chars.iter().copied().any(is_personal_entity_particle)
-        || is_common_cjk_discourse_stopword(trimmed)
-    {
-        return false;
-    }
-    if lexicon_cjk_unigram_log_prob(lexicon, trimmed).is_some() {
+    bounds[char_count] = trimmed.len();
+    if lexicon.lookup_cjk_static_log_prob(trimmed).is_some() {
         return false;
     }
     if char_count >= 4 {
-        let mut dp = vec![false; char_count + 1];
+        let mut dp = [false; 7];
         dp[0] = true;
         for i in 0..char_count {
             if !dp[i] {
                 continue;
             }
             for len in 2..=4.min(char_count - i) {
-                let span: String = chars[i..i + len].iter().collect();
-                if lexicon_cjk_unigram_log_prob(lexicon, &span)
+                let span = &trimmed[bounds[i]..bounds[i + len]];
+                if lexicon
+                    .lookup_cjk_static_log_prob(span)
                     .is_some_and(|lp| lp >= COMMON_WORD_LOG_PROB)
                 {
                     dp[i + len] = true;

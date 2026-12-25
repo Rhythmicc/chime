@@ -1741,6 +1741,68 @@ fn test_issue71_import_external_asset_handles_encodings_formats_and_chimesync() 
 }
 
 #[test]
+fn emoji_and_idle_tab_clear_left_context_without_leaking_pangu_spacing() {
+    let mut cfg = ChimeConfig::default();
+    cfg.pangu_spacing = true;
+    let mut lex = Lexicon::with_builtin_seed();
+    lex.insert_pinyin_word("你好", "ni hao", -2.0, false);
+    let mut engine = ChimeEngine::with_custom_assets(
+        cfg,
+        lex,
+        UserStore::new(),
+        #[cfg(feature = "neural-mlx")]
+        None,
+        TuningConfig::default(),
+    );
+    let sid = engine.create_session("com.microsoft.VSCode");
+    let now = 1_720_000_000_u64;
+
+    // 1. Commit CJK (`你好`), then commit an Emoji candidate (`MatchKind::Emoji`) — subsequent
+    //    ASCII digit must NOT inherit stale `你好` and insert a spurious Pangu space.
+    for &b in b"nihao" {
+        let _ = engine.process_key(sid, key(b, 0), now);
+    }
+    let committed = engine.process_key(sid, key(b' ', 49), now);
+    assert_eq!(committed.committed_text, "你好");
+
+    let mut emoji_idx = None;
+    for &b in b"haha" {
+        let _ = engine.process_key(sid, key(b, 0), now + 1);
+    }
+    let slice = engine.candidates_slice(sid, 0, 30);
+    for (i, c) in slice.candidates.iter().enumerate() {
+        if c.kind == chime_decoder::MatchKind::Emoji {
+            emoji_idx = Some(i);
+            break;
+        }
+    }
+    if let Some(eidx) = emoji_idx {
+        let er = engine.select_candidate_global(sid, eidx, now + 2);
+        assert!(!er.committed_text.is_empty());
+        let digit = engine.process_key(sid, key(b'1', 0), now + 3);
+        assert!(
+            !digit.committed_text.starts_with(' '),
+            "emoji commit must clear rolling left_context so trailing digits never inherit stale \
+             CJK spacing: {digit:?}"
+        );
+    } else {
+        let _ = engine.process_key(sid, key(0, 53), now + 2);
+    }
+
+    // 2. Idle Tab with no ghost clears rolling left_context so subsequent digits do not get spaced.
+    for &b in b"nihao" {
+        let _ = engine.process_key(sid, key(b, 0), now + 10);
+    }
+    let _ = engine.process_key(sid, key(b' ', 49), now + 10);
+    let _ = engine.process_key(sid, key(0, 48), now + 11); // Tab
+    let digit = engine.process_key(sid, key(b'2', 0), now + 12);
+    assert!(
+        !digit.committed_text.starts_with(' '),
+        "idle Tab must clear rolling left_context: {digit:?}"
+    );
+}
+
+#[test]
 fn native_oov_partial_composition_feeds_protection_consolidation_voice_rag_and_nightly_evolution() {
     let mut lex = Lexicon::with_builtin_seed();
     lex.insert_pinyin_word("掌小伞", "zhang xiao san", -3.0, false);
@@ -1883,185 +1945,16 @@ fn native_oov_partial_composition_feeds_protection_consolidation_voice_rag_and_n
 }
 
 #[test]
-fn native_oov_char_by_char_stitching_leaves_zero_half_name_debris_and_reverts_on_backspace() {
+fn native_oov_guards_prevent_polyphone_false_positives_backspace_mismatch_and_apostrophe_hijack() {
     let mut lex = Lexicon::new();
     for (surf, py, lp) in [
-        ("掌", "zhang", -2.5),
+        ("掌小伞", "zhang xiao san", -3.0),
         ("张", "zhang", -3.5),
-        ("晓", "xiao", -2.2),
+        ("掌", "zhang", -2.5),
         ("小", "xiao", -3.6),
-        ("伞", "san", -2.6),
+        ("晓", "xiao", -2.2),
         ("三", "san", -3.7),
-        ("王", "wang", -2.8),
-        ("明", "ming", -2.7),
-        ("一", "yi", -2.0),
-        ("鸣", "ming", -4.2),
-        ("里", "li", -2.9),
-        ("李", "li", -3.0),
-        ("思", "si", -3.0),
-        ("四", "si", -4.5),
-        ("王二", "wang er", -3.5),
-        ("马", "ma", -2.5),
-        ("麻", "ma", -3.8),
-        ("自", "zi", -2.4),
-        ("子", "zi", -3.9),
-    ] {
-        lex.insert_pinyin_word(surf, py, lp, false);
-    }
-
-    let mut engine = ChimeEngine::with_custom_assets(
-        ChimeConfig::default(),
-        lex,
-        UserStore::new(),
-        #[cfg(feature = "neural-mlx")]
-        None,
-        TuningConfig::default(),
-    );
-    let sid = engine.create_session("com.apple.Notes");
-    let now = 1_720_000_000_u64;
-
-    let type_pick = |engine: &mut ChimeEngine, py: &str, target: &str, ts: u64| {
-        for &b in py.as_bytes() {
-            let _ = engine.process_key(sid, key(b, 0), ts);
-        }
-        let pos = engine
-            .candidates_slice(sid, 0, 20)
-            .candidates
-            .iter()
-            .position(|c| c.text == target)
-            .unwrap();
-        let c = engine.select_candidate_global(sid, pos, ts);
-        assert_eq!(c.committed_text, target);
-    };
-
-    // 1. `张` (#2) -> `小` (#2) -> `三` (#2) stitches ONLY `张小三` with zero half-name debris!
-    type_pick(&mut engine, "zhang", "张", now);
-    type_pick(&mut engine, "xiao", "小", now + 2);
-    type_pick(&mut engine, "san", "三", now + 4);
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("zhangxiaosan", "张小三", now + 5)
-            .commit_count,
-        1
-    );
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("zhangxiao", "张小", now + 5)
-            .commit_count,
-        0,
-        "tentative 2-char prefix `张小` must be reverted once 3-char name completes"
-    );
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("xiaosan", "小三", now + 5)
-            .commit_count,
-        0,
-        "trailing 2-char half-name `小三` must never be created"
-    );
-    assert!(
-        !engine
-            .active_live_entities()
-            .iter()
-            .any(|e| e == "张小" || e == "小三")
-    );
-    assert!(
-        !engine
-            .recent_entities
-            .iter()
-            .any(|(e, _)| e == "张小" || e == "小三")
-    );
-
-    // 2. Immediate idle Backspace (`Delete`) right after stitching reverts `张小三` cleanly!
-    let _ = engine.process_key(sid, key(0, 0x33), now + 6);
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("zhangxiaosan", "张小三", now + 7)
-            .commit_count,
-        0,
-        "idle Backspace must revert the just-stitched OOV name"
-    );
-    assert!(!engine.active_live_entities().iter().any(|e| e == "张小三"));
-
-    // 3. All-#1 3-char OOV name (`王`->`小`->`明`) and name with `'一'` (`张`->`一`->`鸣`)!
-    type_pick(&mut engine, "wang", "王", now + 20);
-    type_pick(&mut engine, "xiao", "小", now + 22);
-    type_pick(&mut engine, "ming", "明", now + 24);
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("wangxiaoming", "王小明", now + 25)
-            .commit_count,
-        1
-    );
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("wangxiao", "王小", now + 25)
-            .commit_count,
-        0
-    );
-
-    type_pick(&mut engine, "zhang", "张", now + 40);
-    type_pick(&mut engine, "yi", "一", now + 42);
-    type_pick(&mut engine, "ming", "鸣", now + 44);
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("zhangyiming", "张一鸣", now + 45)
-            .commit_count,
-        1,
-        "real name character `'一'` must be allowed in OOV name stitching"
-    );
-
-    // 4. 2-char OOV name (`李` #2 -> `四` #2) followed by punctuation stays cleanly remembered.
-    type_pick(&mut engine, "li", "李", now + 60);
-    type_pick(&mut engine, "si", "四", now + 62);
-    let _ = engine.process_key(sid, key(b',', 0), now + 63);
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("lisi", "李四", now + 64)
-            .commit_count,
-        1
-    );
-
-    // 5. 4-char `2+1+1` OOV name (`王二` -> `麻` -> `子`) reverts `王二麻` and keeps `王二麻子`.
-    type_pick(&mut engine, "wanger", "王二", now + 80);
-    type_pick(&mut engine, "ma", "麻", now + 82);
-    type_pick(&mut engine, "zi", "子", now + 84);
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("wangermazi", "王二麻子", now + 85)
-            .commit_count,
-        1
-    );
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("wangerma", "王二麻", now + 85)
-            .commit_count,
-        0
-    );
-}
-
-#[test]
-fn native_oov_guards_prevent_prose_stitching_and_apostrophe_single_syllable_hijack() {
-    let mut lex = Lexicon::new();
-    for (surf, py, lp) in [
-        ("苹果", "ping guo", -3.0),
-        ("品果", "ping guo", -2.5),
-        ("手机", "shou ji", -3.0),
-        ("首季", "shou ji", -2.5),
-        ("买", "mai", -2.5),
-        ("电脑", "dian nao", -3.0),
-        ("去", "qu", -2.0),
-        ("看", "kan", -2.0),
-        ("我", "wo", -1.5),
+        ("四", "si", -3.5),
         ("他", "ta", -1.8),
         ("很", "hen", -2.0),
         ("好", "hao", -2.0),
@@ -2069,13 +1962,38 @@ fn native_oov_guards_prevent_prose_stitching_and_apostrophe_single_syllable_hija
         ("开会", "kai hui", -3.2),
         ("西安", "xi an", -3.5),
         ("先", "xian", -2.2),
+        // Polyphonic in-dictionary words whose real readings differ from first default readings.
+        ("银行", "yin hang", -2.8),
+        ("重庆", "chong qing", -3.1),
+        ("会计", "kuai ji", -3.4),
+        ("长大", "zhang da", -3.2),
     ] {
         lex.insert_pinyin_word(surf, py, lp, false);
     }
 
+    // 1. Polyphonic dictionary words, particles, and decomposable phrases are NEVER OOV names.
+    assert!(!voice_bridge::is_oov_personal_cjk_phrase(&lex, "银行"));
+    assert!(!voice_bridge::is_oov_personal_cjk_phrase(&lex, "重庆"));
+    assert!(!voice_bridge::is_oov_personal_cjk_phrase(&lex, "会计"));
+    assert!(!voice_bridge::is_oov_personal_cjk_phrase(&lex, "长大"));
     assert!(!voice_bridge::is_oov_personal_cjk_phrase(&lex, "他很好"));
     assert!(!voice_bridge::is_oov_personal_cjk_phrase(&lex, "今天开会"));
     assert!(!voice_bridge::is_oov_personal_cjk_phrase(&lex, "西安"));
+    assert!(voice_bridge::is_oov_personal_cjk_phrase(&lex, "张小三"));
+
+    // 2. Shuangpin apostrophe guard: `fold_oov_apostrophes` never touches Shuangpin schemes.
+    assert_eq!(
+        chime_phonetics::fold_oov_apostrophes("zhang'xiao'san", ShuangpinScheme::Full).as_deref(),
+        Some("zhangxiaosan")
+    );
+    assert_eq!(
+        chime_phonetics::fold_oov_apostrophes("xi'an", ShuangpinScheme::Full),
+        None
+    );
+    assert_eq!(
+        chime_phonetics::fold_oov_apostrophes("zhang'xiao'san", ShuangpinScheme::Xiaohe),
+        None
+    );
 
     let mut engine = ChimeEngine::with_custom_assets(
         ChimeConfig::default(),
@@ -2101,52 +2019,61 @@ fn native_oov_guards_prevent_prose_stitching_and_apostrophe_single_syllable_hija
         let _ = engine.select_candidate_global(sid, pos, ts);
     };
 
-    // 1. `2+2` ordinary words (`苹果` #2 + `手机` #2) are NEVER stitched.
-    type_pick(&mut engine, "pingguo", "苹果", now);
-    type_pick(&mut engine, "shouji", "手机", now + 1);
+    // 3. Separate single-char commits NEVER silently stitch synthetic multi-char entries.
+    type_pick(&mut engine, "zhang", "张", now);
+    type_pick(&mut engine, "xiao", "小", now + 1);
+    type_pick(&mut engine, "san", "三", now + 2);
     assert_eq!(
         engine
             .user_store()
-            .candidate_authority("pingguoshouji", "苹果手机", now + 2)
+            .candidate_authority("zhangxiaosan", "张小三", now + 3)
             .commit_count,
         0
     );
 
-    // 2. `1+2` #1 in-dict prose (`买` #1 + `电脑` #1) is NEVER stitched.
-    let _ = engine.process_key(sid, key(b',', 0), now + 5);
-    type_pick(&mut engine, "mai", "买", now + 10);
-    type_pick(&mut engine, "diannao", "电脑", now + 11);
+    // 4. Editing the remaining keys with Backspace mid-partial invalidates `initial_rejected_top1`
+    //    so negative feedback for `zhangxiaosan` (`掌小伞`) never leaks onto `zhangxiaosi`.
+    for &b in b"zhangxiaosan" {
+        let _ = engine.process_key(sid, key(b, 0), now + 10);
+    }
+    let idx_zhang = engine
+        .candidates_slice(sid, 0, 20)
+        .candidates
+        .iter()
+        .position(|c| c.text == "张")
+        .unwrap();
+    let _ = engine.select_candidate_global(sid, idx_zhang, now + 11);
+    for _ in 0..3 {
+        let _ = engine.process_key(sid, key(0, 0x33), now + 12); // Backspace `san`
+    }
+    for &b in b"si" {
+        let _ = engine.process_key(sid, key(b, 0), now + 13);
+    }
+    let idx_xiao = engine
+        .candidates_slice(sid, 0, 20)
+        .candidates
+        .iter()
+        .position(|c| c.text == "小")
+        .unwrap();
+    let _ = engine.select_candidate_global(sid, idx_xiao, now + 14);
+    let idx_si = engine
+        .candidates_slice(sid, 0, 20)
+        .candidates
+        .iter()
+        .position(|c| c.text == "四")
+        .unwrap();
+    let commit = engine.select_candidate_global(sid, idx_si, now + 15);
+    assert_eq!(commit.committed_text, "张小四");
     assert_eq!(
         engine
             .user_store()
-            .candidate_authority("maidiannao", "买电脑", now + 12)
-            .commit_count,
-        0
+            .candidate_authority("zhangxiaosi", "张小四", now + 16)
+            .neg_pref_count,
+        0,
+        "editing keys after partial selection must not record stale negative feedback"
     );
 
-    // 3. `1+1` #1 prose (`去` #1 + `看` #1) & particle sequences (`我` + `去`) are NEVER stitched.
-    let _ = engine.process_key(sid, key(b',', 0), now + 15);
-    type_pick(&mut engine, "qu", "去", now + 20);
-    type_pick(&mut engine, "kan", "看", now + 21);
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("qukan", "去看", now + 22)
-            .commit_count,
-        0
-    );
-    let _ = engine.process_key(sid, key(b',', 0), now + 25);
-    type_pick(&mut engine, "wo", "我", now + 30);
-    type_pick(&mut engine, "qu", "去", now + 31);
-    assert_eq!(
-        engine
-            .user_store()
-            .candidate_authority("woqu", "我去", now + 32)
-            .commit_count,
-        0
-    );
-
-    // 4. Apostrophe single-syllable safety: committing `xi'an -> 西安` NEVER hijacks `xian -> 先`!
+    // 5. Apostrophe single-syllable safety: committing `xi'an -> 西安` NEVER hijacks `xian -> 先`!
     let _ = engine.process_key(sid, key(b',', 0), now + 35);
     type_pick(&mut engine, "xi'an", "西安", now + 40);
     let mut xian_resp = EngineResponse::default();

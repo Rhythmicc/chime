@@ -209,15 +209,6 @@ struct EnAutoCorrectUndo {
 }
 
 #[derive(Debug, Clone)]
-struct ShortCommitChunk {
-    reading: String,
-    surface: String,
-    char_count: usize,
-    manual_pick: bool,
-    epoch_secs: u64,
-}
-
-#[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 struct InputSession {
     id: u64,
@@ -229,14 +220,8 @@ struct InputSession {
     full_sentence_keys: String,
     /// Full-span `#1` candidate rejected when the user enters step-by-step partial selection
     /// (e.g. picking `张` -> `小` -> `三` under `zhangxiaosan`), so negative feedback is recorded
-    /// against the full reading once composition finishes.
+    /// against the full reading once composition finishes without edits.
     initial_rejected_top1: Option<String>,
-    /// Short consecutive pure-CJK commits used to stitch char-by-char OOV personal names (`张` ->
-    /// `小` -> `三` => `zhangxiaosan` -> `张小三`) without leaving half-name debris.
-    recent_short_commits: Vec<ShortCommitChunk>,
-    /// Most recent stitched OOV phrase `(reading, surface, is_tentative_prefix)` so a completing
-    /// 3rd/4th char reverts transient prefix (`张小` -> `张小三`); idle Backspace reverts it.
-    last_stitched_oov: Option<(String, String, bool)>,
     /// Remaining unconsumed raw ASCII keys.
     raw_buffer: String,
     /// Per-byte 2D touch-zone neighbor hints aligned 1:1 with `raw_buffer`.
@@ -313,8 +298,6 @@ impl InputSession {
             partial_prefix: String::new(),
             full_sentence_keys: String::new(),
             initial_rejected_top1: None,
-            recent_short_commits: Vec::new(),
-            last_stitched_oov: None,
             raw_buffer: String::new(),
             touch_hints: Vec::new(),
             left_context: String::new(),
@@ -361,11 +344,6 @@ impl InputSession {
         self.en_last_autocorrect = None;
         self.en_prev_word = None;
         self.en_digit_buffer.clear();
-    }
-
-    fn clear_short_commit_stitching(&mut self) {
-        self.recent_short_commits.clear();
-        self.last_stitched_oov = None;
     }
 
     fn pop_left_context_chars(&mut self, count: usize) {
@@ -1268,7 +1246,6 @@ impl ChimeEngine {
         if let Some(sess) = self.sessions.iter_mut().find(|s| s.id == session_id) {
             sess.clear_composing();
             sess.clear_en_tracking();
-            sess.clear_short_commit_stitching();
             sess.ghost_suggestion = None;
         }
     }
@@ -1664,7 +1641,6 @@ impl ChimeEngine {
         }
         let sess = &mut self.sessions[idx];
         sess.ghost_suggestion = None;
-        sess.clear_short_commit_stitching();
         sess.clear_en_tracking();
         let mut raw_commit = std::mem::take(&mut sess.partial_prefix);
         raw_commit.push_str(&std::mem::take(&mut sess.raw_buffer));
@@ -2205,6 +2181,8 @@ impl ChimeEngine {
                         self.maybe_dispatch_neural_ghost(idx);
                         return self.build_snapshot(idx, true, ghost);
                     }
+                    self.sessions[idx].left_context.clear();
+                    self.sessions[idx].last_committed_char = None;
                     self.sessions[idx].ghost_suggestion = None;
                     self.sessions[idx].ghost_dismissed = false;
                 }
@@ -2226,11 +2204,6 @@ impl ChimeEngine {
                     {
                         self.user_store.revert_commit(&prev_keys, &prev_surf);
                     }
-                    if let Some((st_key, st_surf, _)) = self.sessions[idx].last_stitched_oov.take()
-                    {
-                        self.revert_stitched_oov(&st_key, &st_surf);
-                    }
-                    self.sessions[idx].recent_short_commits.clear();
                     self.sessions[idx].ghost_suggestion = None;
                     return EngineResponse {
                         handled: false,
@@ -2244,7 +2217,6 @@ impl ChimeEngine {
                     let rolling_app = self.sessions[idx].app_bundle_id.clone();
                     self.record_app_rolling_context(&rolling_app, "\n");
                     self.sessions[idx].last_auto_committed = None;
-                    self.sessions[idx].clear_short_commit_stitching();
                     self.sessions[idx].ghost_suggestion = None;
                 }
                 VirtualKey::Left
@@ -2259,7 +2231,6 @@ impl ChimeEngine {
                     // English/whitespace.
                     self.sessions[idx].left_context.clear();
                     self.sessions[idx].last_committed_char = None;
-                    self.sessions[idx].clear_short_commit_stitching();
                     self.sessions[idx].ghost_suggestion = None;
                     self.sessions[idx].ghost_dismissed = false;
                 }
@@ -2290,6 +2261,11 @@ impl ChimeEngine {
 
         if starts_composing || continues_composing {
             let c = char::from(ch);
+            // Appending new keys after a partial prefix changes the full reading, so any
+            // previously captured full-span `#1` rejection no longer matches this reading.
+            if !self.sessions[idx].partial_prefix.is_empty() {
+                self.sessions[idx].initial_rejected_top1 = None;
+            }
             self.sessions[idx].raw_buffer.push(c);
             self.sessions[idx].touch_hints.push(touch_hint);
             self.sessions[idx].full_sentence_keys.push(c);
@@ -2310,7 +2286,6 @@ impl ChimeEngine {
                 if let Some(mapped) = self.sessions[idx].punctuation.map_punctuation(ch, prev_ch) {
                     resp.committed_text.push_str(mapped);
                     self.sessions[idx].record_emitted_text(mapped);
-                    self.sessions[idx].clear_short_commit_stitching();
                     self.sessions[idx].ghost_suggestion = self.compute_ghost_for_session(idx);
                     resp.ghost_text = self.sessions[idx]
                         .ghost_suggestion
@@ -2324,7 +2299,6 @@ impl ChimeEngine {
                 let prev_ch = self.sessions[idx].last_committed_char;
                 if let Some(mapped) = self.sessions[idx].punctuation.map_punctuation(ch, prev_ch) {
                     self.sessions[idx].record_emitted_text(mapped);
-                    self.sessions[idx].clear_short_commit_stitching();
                     let next_ghost = self.compute_ghost_for_session(idx);
                     self.sessions[idx].ghost_suggestion.clone_from(&next_ghost);
                     return EngineResponse {
@@ -2367,7 +2341,6 @@ impl ChimeEngine {
         if !is_composing && (ch.is_ascii_graphic() || ch == b' ') {
             let s = char::from(ch).to_string();
             self.sessions[idx].record_emitted_text(&s);
-            self.sessions[idx].clear_short_commit_stitching();
         }
 
         EngineResponse {
@@ -2599,7 +2572,6 @@ impl ChimeEngine {
                 let mut raw_out = std::mem::take(&mut self.sessions[idx].partial_prefix);
                 raw_out.push_str(&std::mem::take(&mut self.sessions[idx].raw_buffer));
                 self.sessions[idx].clear_composing();
-                self.sessions[idx].clear_short_commit_stitching();
                 let out = apply_boundary_pangu_spacing(
                     &self.sessions[idx].left_context,
                     &raw_out,
@@ -2615,6 +2587,8 @@ impl ChimeEngine {
                 });
             }
             VirtualKey::Delete => {
+                // Modifying the composing keys invalidates any initial full-span `#1` rejection.
+                self.sessions[idx].initial_rejected_top1 = None;
                 if self.sessions[idx].raw_buffer.is_empty() {
                     self.sessions[idx].partial_prefix.pop();
                 } else {
@@ -2630,7 +2604,6 @@ impl ChimeEngine {
                     return Some(self.build_snapshot(idx, true, String::new()));
                 }
                 self.sessions[idx].clear_composing();
-                self.sessions[idx].clear_short_commit_stitching();
                 return Some(EngineResponse {
                     handled: true,
                     chinese_punctuation: self.config.chinese_punctuation,
@@ -3361,8 +3334,12 @@ impl ChimeEngine {
                 output.push_str(&spaced_prefix);
             }
             output.push_str(&chosen.text);
+            // Clear rolling `left_context` so characters typed before an emoji/kaomoji never
+            // leak into subsequent Pangu auto-spacing or decimal/colon punctuation exemptions,
+            // while keeping the emoji itself out of neural LM context.
+            self.sessions[idx].left_context.clear();
+            self.sessions[idx].last_committed_char = None;
             self.sessions[idx].clear_composing();
-            self.sessions[idx].clear_short_commit_stitching();
             self.sessions[idx].ghost_suggestion = None;
             return self.build_snapshot(idx, true, output);
         }
@@ -3377,30 +3354,37 @@ impl ChimeEngine {
             full_keys.as_str()
         };
         let lower_learn_key = raw_learn_key.to_ascii_lowercase();
-        let is_all_cjk = !final_text.is_empty()
+        let final_char_cnt = final_text.chars().count();
+        let is_all_cjk = final_char_cnt > 0
             && final_text
                 .chars()
                 .all(|c| ('\u{4E00}'..='\u{9FA5}').contains(&c));
         let is_ephemeral_dt =
             datetime::is_ephemeral_date_time_expansion(&tail_reading, &chosen.text);
-        let is_oov_personal = !is_ephemeral_dt
-            && voice_bridge::is_oov_personal_cjk_phrase(&self.lexicon, &final_text);
-        let learn_key: String = if is_oov_personal && lower_learn_key.contains('\'') {
-            let stripped: String = lower_learn_key.chars().filter(|&c| c != '\'').collect();
-            if !stripped.is_empty() && !chime_phonetics::is_valid_syllable(&stripped) {
-                stripped
-            } else {
-                lower_learn_key
-            }
+        // Only classify OOV personal phrases when the result is actually needed (non-#1 / partial
+        // composition or Full Pinyin apostrophe folding), keeping regular Top-1 commits zero-cost.
+        let needs_oov_check = !is_ephemeral_dt
+            && is_all_cjk
+            && (2..=6).contains(&final_char_cnt)
+            && (had_partial_prefix
+                || global_idx > 0
+                || (self.config.scheme == ShuangpinScheme::Full && lower_learn_key.contains('\'')));
+        let is_oov_personal =
+            needs_oov_check && voice_bridge::is_oov_personal_cjk_phrase(&self.lexicon, &final_text);
+        let learn_key: String = if is_oov_personal
+            && let Some(folded) =
+                chime_phonetics::fold_oov_apostrophes(&lower_learn_key, self.config.scheme)
+        {
+            folded
         } else {
             lower_learn_key
         };
         let top_rejected_pair = if !is_ephemeral_dt && had_partial_prefix {
             if is_all_cjk
-                && (2..=6).contains(&final_text.chars().count())
+                && (2..=6).contains(&final_char_cnt)
                 && !final_text
                     .chars()
-                    .any(voice_bridge::is_personal_entity_particle)
+                    .any(chime_lexicon::is_personal_entity_particle)
                 && let Some(rej) = initial_rejected
                 && rej != final_text
             {
@@ -3503,119 +3487,6 @@ impl ChimeEngine {
             let _ = self.promote_live_entity_scoped(&final_text, &app_id, true);
         }
 
-        // Zero-debris char-by-char OOV name stitching (e.g. `张`->`小`->`三` => `张小三`): only
-        // complete patterns (`1+1+1`, `2+1+1`, `1+1`, `1+2`, `2+1`; never `2+2`) are stitched; any
-        // transient prefix (`张小`, `王二麻`) is reverted on completion and stays app-scoped.
-        let final_char_cnt = final_text.chars().count();
-        if !is_ephemeral_dt
-            && is_all_cjk
-            && (1..=2).contains(&final_char_cnt)
-            && !learn_key.is_empty()
-            && learn_key.bytes().all(|b| b.is_ascii_lowercase())
-            && !final_text
-                .chars()
-                .any(voice_bridge::is_personal_entity_particle)
-        {
-            let gap_expired = self.sessions[idx]
-                .recent_short_commits
-                .last()
-                .is_some_and(|prev| now_epoch_secs.saturating_sub(prev.epoch_secs) > 8);
-            if gap_expired {
-                self.sessions[idx].clear_short_commit_stitching();
-            }
-            let chunks = &mut self.sessions[idx].recent_short_commits;
-            chunks.push(ShortCommitChunk {
-                reading: learn_key.clone(),
-                surface: final_text.clone(),
-                char_count: final_char_cnt,
-                manual_pick: global_idx > 0 || had_partial_prefix,
-                epoch_secs: now_epoch_secs,
-            });
-            if chunks.len() > 3 {
-                chunks.remove(0);
-            }
-
-            let mut matched_3: Option<(String, String)> = None;
-            if chunks.len() == 3 {
-                let (c0, c1, c2) = (&chunks[0], &chunks[1], &chunks[2]);
-                let any_manual = c0.manual_pick || c1.manual_pick || c2.manual_pick;
-                let shape_ok = (c0.char_count == 1 && c1.char_count == 1 && c2.char_count == 1)
-                    || (c0.char_count == 2
-                        && c1.char_count == 1
-                        && c2.char_count == 1
-                        && any_manual);
-                if shape_ok {
-                    let comp_key = format!("{}{}{}", c0.reading, c1.reading, c2.reading);
-                    let comp_surf = format!("{}{}{}", c0.surface, c1.surface, c2.surface);
-                    if comp_key.len() >= 4
-                        && voice_bridge::is_oov_personal_cjk_phrase(&self.lexicon, &comp_surf)
-                    {
-                        matched_3 = Some((comp_key, comp_surf));
-                    }
-                }
-            }
-
-            if let Some((comp_key, comp_surf)) = matched_3 {
-                if let Some((pk, ps, true)) = self.sessions[idx].last_stitched_oov.take() {
-                    self.revert_stitched_oov(&pk, &ps);
-                }
-                self.user_store
-                    .record_commit(&comp_key, &comp_surf, &app_id, now_epoch_secs);
-                self.record_session_entity(&comp_surf);
-                let _ = self.promote_live_entity_scoped(&comp_surf, &app_id, true);
-                self.sessions[idx].last_stitched_oov = Some((comp_key, comp_surf, false));
-                self.sessions[idx].recent_short_commits.clear();
-            } else if self.sessions[idx].recent_short_commits.len() == 3 {
-                // 3rd chunk did not complete a 3-chunk name: finalize any prior 2-chunk stitch
-                // and start fresh from the latest chunk so the prior tail isn't double-stitched.
-                let latest = self.sessions[idx].recent_short_commits.pop();
-                self.sessions[idx].clear_short_commit_stitching();
-                if let Some(chunk) = latest {
-                    self.sessions[idx].recent_short_commits.push(chunk);
-                }
-            } else if self.sessions[idx].recent_short_commits.len() == 2 {
-                let a = &self.sessions[idx].recent_short_commits[0];
-                let b = &self.sessions[idx].recent_short_commits[1];
-                let any_manual = a.manual_pick || b.manual_pick;
-                let shape_ok = match (a.char_count, b.char_count) {
-                    (1, 1) => any_manual,
-                    (1, 2) => {
-                        any_manual
-                            || voice_bridge::is_oov_personal_cjk_phrase(&self.lexicon, &b.surface)
-                    }
-                    (2, 1) => {
-                        any_manual
-                            || voice_bridge::is_oov_personal_cjk_phrase(&self.lexicon, &a.surface)
-                    }
-                    _ => false,
-                };
-                if shape_ok {
-                    let comp_key = format!("{}{}", a.reading, b.reading);
-                    let comp_surf = format!("{}{}", a.surface, b.surface);
-                    let is_completed_1_plus_2 = a.char_count == 1 && b.char_count == 2;
-                    if comp_key.len() >= 4
-                        && voice_bridge::is_oov_personal_cjk_phrase(&self.lexicon, &comp_surf)
-                    {
-                        self.user_store.record_commit(
-                            &comp_key,
-                            &comp_surf,
-                            &app_id,
-                            now_epoch_secs,
-                        );
-                        self.record_session_entity(&comp_surf);
-                        if is_completed_1_plus_2 {
-                            let _ = self.promote_live_entity_scoped(&comp_surf, &app_id, true);
-                            self.sessions[idx].recent_short_commits.clear();
-                        }
-                        self.sessions[idx].last_stitched_oov =
-                            Some((comp_key, comp_surf, !is_completed_1_plus_2));
-                    }
-                }
-            }
-        } else {
-            self.sessions[idx].clear_short_commit_stitching();
-        }
-
         self.sessions[idx]
             .last_committed_word
             .clone_from(&final_text);
@@ -3635,12 +3506,6 @@ impl ChimeEngine {
         self.maybe_dispatch_neural_ghost(idx);
 
         self.build_snapshot(idx, true, spaced_output)
-    }
-
-    fn revert_stitched_oov(&mut self, reading: &str, surface: &str) {
-        self.user_store.revert_commit(reading, surface);
-        self.recent_entities.retain(|(e, _)| e != surface);
-        self.live_context_entities.retain(|e| e.surface != surface);
     }
 
     pub(crate) fn record_app_rolling_context(&mut self, app_bundle_id: &str, text: &str) {
@@ -4019,7 +3884,8 @@ impl ChimeEngine {
                 self.sessions[idx].record_emitted_text("\n");
             } else if matches!(
                 event.virtual_key(),
-                VirtualKey::Left
+                VirtualKey::Tab
+                    | VirtualKey::Left
                     | VirtualKey::Right
                     | VirtualKey::Up
                     | VirtualKey::Down

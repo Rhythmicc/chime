@@ -17,8 +17,8 @@ pub use crate::{
     },
     syllables::{
         SyllableId, canonical_syllable, char_tone_mask, char_tone_mask_for_syllable,
-        is_pinyin_initial, is_proper_syllable_prefix, is_valid_syllable, lookup_syllable,
-        syllables_for_initial, unicode_chars_for_syllable,
+        fold_oov_apostrophes, is_pinyin_initial, is_proper_syllable_prefix, is_valid_syllable,
+        lookup_syllable, syllables_for_initial, unicode_chars_for_syllable,
     },
     typo::{
         TouchKeyAlt, TouchKeyHint, TypoEdit, generate_touch_typo_variants, generate_typo_variants,

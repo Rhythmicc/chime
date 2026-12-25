@@ -238,15 +238,11 @@ impl ChimeEngine {
         ncands: Vec<chime_neural::NeuralBeamCandidate>,
     ) -> Vec<Candidate> {
         let lower_raw = raw_clone.to_ascii_lowercase();
-        let lookup_raw: String = if lower_raw.contains('\'')
-            && self.user_store.lookup_custom_phrases(&lower_raw).is_empty()
+        let lookup_raw: String = if self.user_store.lookup_custom_phrases(&lower_raw).is_empty()
+            && let Some(folded) =
+                chime_phonetics::fold_oov_apostrophes(&lower_raw, self.config.scheme)
         {
-            let stripped: String = lower_raw.chars().filter(|&c| c != '\'').collect();
-            if !stripped.is_empty() && !chime_phonetics::is_valid_syllable(&stripped) {
-                stripped
-            } else {
-                lower_raw.clone()
-            }
+            folded
         } else {
             lower_raw.clone()
         };

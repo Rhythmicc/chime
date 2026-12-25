@@ -5,8 +5,11 @@ import Foundation
 import InputMethodKit
 
 /// Pure range planner for querying surrounding document text from an `IMKTextInput` client
-/// without ever requesting an out-of-bounds `NSRange` (e.g., at document end in Apple Notes
-/// TextKit 2 or legacy editors like Doit that throw `NSRangeException` on out-of-bounds reads).
+/// without probing past a self-consistent reported document length (e.g., at document end in
+/// Apple Notes TextKit 2 or legacy editors like Doit that throw `NSRangeException` on
+/// out-of-bounds reads). Some clients under-report `length()` relative to `selectedRange`; that
+/// contradictory length is treated as unknown so the legacy caret-relative left read is
+/// preserved (GitHub #123).
 public struct ChimeSurroundingRange: Equatable, Sendable {
     public let leftRange: NSRange?
     public let rightRange: NSRange?
@@ -22,8 +25,14 @@ public struct ChimeSurroundingRange: Equatable, Sendable {
             return nil
         }
         let safeSelLen = (selection.length == NSNotFound || selection.length < 0) ? 0 : selection.length
-        let hasKnownDocLen = documentLength.map { $0 != NSNotFound && $0 >= 0 } ?? false
-        let docLen = hasKnownDocLen ? (documentLength ?? 0) : Int.max
+        // Some IMK clients (Electron/Chromium and chat apps such as WeChat) return `length() == 0`
+        // while reporting a valid non-zero `selectedRange.location`. A reported length that
+        // contradicts the caret position cannot be trusted; treat it as unknown so we do not clamp
+        // the caret to 0 and erase the surrounding left context (GitHub #123).
+        let reportedDocLen = documentLength ?? NSNotFound
+        let hasKnownDocLen = reportedDocLen != NSNotFound && reportedDocLen >= 0
+            && selection.location <= reportedDocLen
+        let docLen = hasKnownDocLen ? reportedDocLen : Int.max
 
         let clampedLoc = min(max(selection.location, 0), docLen)
         let leftRange: NSRange?
@@ -57,6 +66,58 @@ public struct ChimeSurroundingRange: Equatable, Sendable {
             rightRange: rightRange,
             clearLeftContext: clearLeftContext
         )
+    }
+}
+
+/// Tracks whether the active `IMKTextInput` client reports real document offsets so Chime can
+/// avoid clearing its own rolling `left_context` when stub clients (e.g., Electron/VS Code,
+/// terminals, or chat apps) perpetually report `{0, 0}` / `length == 0` (GitHub #123).
+public struct ChimeSurroundingSyncState: Equatable, Sendable {
+    public private(set) var clientReportsOffsets = false
+    public private(set) var hasLocalContextSinceReset = false
+
+    public init() {}
+
+    public mutating func noteLocalEmission() {
+        hasLocalContextSinceReset = true
+    }
+
+    public mutating func noteContextInvalidated() {
+        hasLocalContextSinceReset = false
+    }
+
+    public mutating func resolve(
+        selection: NSRange,
+        documentLength: Int?,
+        readSubstring: (NSRange) -> String?
+    ) -> (left: String, right: String)? {
+        guard let plan = ChimeSurroundingRange.compute(selection: selection, documentLength: documentLength) else {
+            return nil
+        }
+        let hasConsistentPositiveDocLen = documentLength.map {
+            $0 != NSNotFound && $0 > 0 && selection.location <= $0
+        } ?? false
+        if hasConsistentPositiveDocLen {
+            clientReportsOffsets = true
+        }
+        let rightText = plan.rightRange.flatMap(readSubstring) ?? ""
+        if plan.clearLeftContext {
+            // Stub clients keep returning `{0, 0}` with length 0/unknown even after text is
+            // committed. Preserve the engine's rolling `left_context` in that case.
+            if !clientReportsOffsets && hasLocalContextSinceReset {
+                return nil
+            }
+            hasLocalContextSinceReset = false
+            return ("", rightText)
+        }
+        if let leftRange = plan.leftRange,
+           let leftText = readSubstring(leftRange),
+           !leftText.isEmpty
+        {
+            clientReportsOffsets = true
+            return (leftText, rightText)
+        }
+        return nil
     }
 }
 
@@ -354,20 +415,20 @@ enum ChimeSafeIMK {
     /// Reads surrounding left/right context from `client` strictly within `[0, client.length()]`
     /// and fully isolated against ObjC exceptions.
     static func safeReadSurroundingContext(of client: IMKTextInput) -> (left: String, right: String)? {
+        var fresh = ChimeSurroundingSyncState()
+        return safeReadSurroundingContext(of: client, syncState: &fresh)
+    }
+
+    /// Reads surrounding left/right context while preserving rolling `left_context` for stub
+    /// `IMKTextInput` clients that perpetually report `{0, 0}` / length `0`.
+    static func safeReadSurroundingContext(
+        of client: IMKTextInput,
+        syncState: inout ChimeSurroundingSyncState
+    ) -> (left: String, right: String)? {
         let sel = safeSelectedRange(of: client)
         let docLen = safeDocumentLength(of: client)
-        guard let plan = ChimeSurroundingRange.compute(selection: sel, documentLength: docLen) else {
-            return nil
+        return syncState.resolve(selection: sel, documentLength: docLen) { range in
+            safeAttributedSubstring(of: client, range: range)
         }
-        let rightText = plan.rightRange.flatMap { safeAttributedSubstring(of: client, range: $0) } ?? ""
-        if plan.clearLeftContext {
-            return ("", rightText)
-        }
-        if let leftRange = plan.leftRange,
-           let leftText = safeAttributedSubstring(of: client, range: leftRange)
-        {
-            return (leftText, rightText)
-        }
-        return nil
     }
 }

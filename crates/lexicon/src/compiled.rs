@@ -329,6 +329,47 @@ impl CompiledDict {
         }
     }
 
+    /// Zero-allocation exact lookup returning the highest `log_prob` for `surface` under `query`,
+    /// or `None` if not present.
+    #[must_use]
+    pub fn lookup_exact_surface_log_prob(
+        &self,
+        query: &[SyllableId],
+        surface: &str,
+    ) -> Option<f32> {
+        let &first = query.first()?;
+        let buf = self.backing.as_ref();
+        let (mut lo, mut hi) = self.pinyin_bucket_bounds(first);
+
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let grp_off = self.pinyin_groups_off + mid * 16;
+            let syl_idx = read_u32(buf, grp_off) as usize;
+            let syl_len = usize::from(read_u16(buf, grp_off + 4));
+            match self.cmp_syllables(syl_idx, syl_len, query) {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid,
+                Ordering::Equal => {
+                    let rec_start = read_u32(buf, grp_off + 8) as usize;
+                    let rec_count = read_u32(buf, grp_off + 12) as usize;
+                    let end = (rec_start + rec_count).min(self.word_record_count);
+                    let mut best: Option<f32> = None;
+                    for idx in rec_start..end {
+                        let off = self.word_records_off + idx * 12;
+                        let str_off = read_u32(buf, off) as usize;
+                        let str_len = usize::from(read_u16(buf, off + 4));
+                        if self.get_str(str_off, str_len) == surface {
+                            let lp = read_f32(buf, off + 8);
+                            best = Some(best.map_or(lp, |b| b.max(lp)));
+                        }
+                    }
+                    return best;
+                }
+            }
+        }
+        None
+    }
+
     /// Appends up to `limit` matching [`WordEntry`] items for an initial skeleton (`zgr`, `wsm`).
     pub fn lookup_skeleton_into(&self, skeleton: &str, limit: usize, out: &mut Vec<WordEntry>) {
         let buf = self.backing.as_ref();

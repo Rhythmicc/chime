@@ -577,6 +577,126 @@ final class ClientInputTests: XCTestCase {
                 clearLeftContext: false
             )
         )
+
+        // 7. Clients that under-report `length()` as 0 (or a value smaller than the caret) while
+        //    returning a valid non-zero `selectedRange.location` must still read the left context.
+        //    Treating the contradictory length as known clamps the caret to 0 and drops left text
+        //    (Electron/Chromium, WeChat, DSH; GitHub #123).
+        for reportedDocLen in [0, 4] {
+            let underReported = ChimeSurroundingRange.compute(
+                selection: NSRange(location: 12, length: 0),
+                documentLength: reportedDocLen
+            )
+            XCTAssertEqual(
+                underReported,
+                ChimeSurroundingRange(
+                    leftRange: NSRange(location: 0, length: 12),
+                    rightRange: nil,
+                    clearLeftContext: false
+                )
+            )
+        }
+    }
+
+    func testSurroundingSyncStatePreservesRollingContextForStubClientsAndClearsForRealClients() {
+        // 1. Real client (Chrome / Notes): empty doc clears, positive offset marks capable, clearing again works.
+        var realClient = ChimeSurroundingSyncState()
+        let initialEmpty = realClient.resolve(
+            selection: NSRange(location: 0, length: 0),
+            documentLength: 0
+        ) { _ in nil }
+        XCTAssertEqual(initialEmpty?.left, "")
+        XCTAssertEqual(initialEmpty?.right, "")
+
+        realClient.noteLocalEmission()
+        let realRead = realClient.resolve(
+            selection: NSRange(location: 2, length: 0),
+            documentLength: 2
+        ) { range in
+            XCTAssertEqual(range, NSRange(location: 0, length: 2))
+            return "你好"
+        }
+        XCTAssertTrue(realClient.clientReportsOffsets)
+        XCTAssertEqual(realRead?.left, "你好")
+        XCTAssertEqual(realRead?.right, "")
+
+        let clearedReal = realClient.resolve(
+            selection: NSRange(location: 0, length: 0),
+            documentLength: 0
+        ) { _ in nil }
+        XCTAssertEqual(clearedReal?.left, "")
+        XCTAssertEqual(clearedReal?.right, "")
+
+        // 2. Non-empty document at start (`{0, 0}`, `length = 50`) clears left context and marks client capable.
+        var nonEmptyStart = ChimeSurroundingSyncState()
+        nonEmptyStart.noteLocalEmission()
+        let startRead = nonEmptyStart.resolve(
+            selection: NSRange(location: 0, length: 0),
+            documentLength: 50
+        ) { range in
+            XCTAssertEqual(range, NSRange(location: 0, length: 16))
+            return "world"
+        }
+        XCTAssertTrue(nonEmptyStart.clientReportsOffsets)
+        XCTAssertEqual(startRead?.left, "")
+        XCTAssertEqual(startRead?.right, "world")
+
+        // 3. Stub client (Electron/VS Code, Antigravity, Kitty, WeChat): keeps reporting `{0, 0}` with length 0 or nil.
+        for stubDocLen: Int? in [0, nil] {
+            var stubClient = ChimeSurroundingSyncState()
+            stubClient.noteLocalEmission()
+            let result = stubClient.resolve(
+                selection: NSRange(location: 0, length: 0),
+                documentLength: stubDocLen
+            ) { _ in nil }
+            XCTAssertFalse(stubClient.clientReportsOffsets)
+            XCTAssertNil(result)
+        }
+
+        // 4. Stub client returning empty string for a positive left range must not clear rolling context.
+        var emptySubstringStub = ChimeSurroundingSyncState()
+        emptySubstringStub.noteLocalEmission()
+        let emptySubResult = emptySubstringStub.resolve(
+            selection: NSRange(location: 5, length: 0),
+            documentLength: nil
+        ) { _ in "" }
+        XCTAssertFalse(emptySubstringStub.clientReportsOffsets)
+        XCTAssertNil(emptySubResult)
+
+        // 5. After explicit invalidation (shortcut / click / arrow), `{0, 0}` clears again.
+        var invalidatedStub = ChimeSurroundingSyncState()
+        invalidatedStub.noteLocalEmission()
+        invalidatedStub.noteContextInvalidated()
+        let afterInvalidate = invalidatedStub.resolve(
+            selection: NSRange(location: 0, length: 0),
+            documentLength: 0
+        ) { _ in nil }
+        XCTAssertEqual(afterInvalidate?.left, "")
+        XCTAssertEqual(afterInvalidate?.right, "")
+
+        // 6. Contradictory under-reported length (`selection > documentLength`, #129): only mark
+        //    capable if substring read actually returns non-empty text; empty/nil keeps rolling ctx.
+        var underReportedStub = ChimeSurroundingSyncState()
+        underReportedStub.noteLocalEmission()
+        let emptyUnderReported = underReportedStub.resolve(
+            selection: NSRange(location: 12, length: 0),
+            documentLength: 4
+        ) { _ in "" }
+        XCTAssertFalse(underReportedStub.clientReportsOffsets)
+        XCTAssertNil(emptyUnderReported)
+
+        var underReportedReal = ChimeSurroundingSyncState()
+        underReportedReal.noteLocalEmission()
+        let realUnderReported = underReportedReal.resolve(
+            selection: NSRange(location: 12, length: 0),
+            documentLength: 4
+        ) { range in
+            XCTAssertEqual(range, NSRange(location: 0, length: 12))
+            return "hello"
+        }
+        XCTAssertTrue(underReportedReal.clientReportsOffsets)
+        XCTAssertEqual(realUnderReported?.left, "hello")
+        XCTAssertEqual(realUnderReported?.right, "")
     }
 
     func testKeyInputAsciiFallbackHandlesEmptyOrNonAsciiCharactersFromSandboxedClients() {
