@@ -329,6 +329,7 @@ public final class ChimeInputController: IMKInputController {
             false
         } else {
             MainActor.assumeIsolated {
+                ChimeEngineBridge.shared.ensureSlot(controllerKey: key, client: unsafeClientObj)
                 // Read surrounding document text at the start of a fresh Chinese composition OR on
                 // the first alphanumeric keystroke of a new inline-English token (0 XPC mid-word!)
                 // so Pangu spacing strictly sees the true character before the cursor (never stale
@@ -344,9 +345,22 @@ public final class ChimeInputController: IMKInputController {
             }
         }
 
-        let observedSurrounding: (left: String, right: String)? = shouldQueryLeftContext
-            ? ChimeSafeIMK.safeReadSurroundingContext(of: client)
-            : nil
+        let observedSurrounding: (left: String, right: String)?
+        if shouldQueryLeftContext {
+            var syncState = MainActor.assumeIsolated {
+                ChimeEngineBridge.shared.surroundingSyncState(for: key)
+            }
+            observedSurrounding = ChimeSafeIMK.safeReadSurroundingContext(
+                of: client,
+                syncState: &syncState
+            )
+            let updatedSyncState = syncState
+            MainActor.assumeIsolated {
+                ChimeEngineBridge.shared.setSurroundingSyncState(updatedSyncState, for: key)
+            }
+        } else {
+            observedSurrounding = nil
+        }
 
         var isModeToggleToast = false
         var isPunctToggleToast = false
@@ -402,6 +416,27 @@ public final class ChimeInputController: IMKInputController {
 
         guard let resp = response else {
             return false
+        }
+        if type == .keyDown {
+            let isNavigationKey = (0x7B...0x7E).contains(keyCode)
+                || keyCode == 0x73 || keyCode == 0x77
+                || keyCode == 0x74 || keyCode == 0x79
+            let isUnhandledReturnOrTab = (keyCode == 0x24 || keyCode == 0x4C || keyCode == 0x30)
+                && !resp.handled
+                && resp.committed_text.isEmpty
+                && resp.preedit_text.isEmpty
+            MainActor.assumeIsolated {
+                if (isNavigationKey && resp.preedit_text.isEmpty) || hasCmdOrCtrl || isUnhandledReturnOrTab {
+                    ChimeEngineBridge.shared.noteSurroundingContextInvalidated(controllerKey: key)
+                    if isUnhandledReturnOrTab {
+                        ChimeEngineBridge.shared.syncSurroundingContext(controllerKey: key, leftContext: "")
+                    }
+                } else if !resp.committed_text.isEmpty {
+                    ChimeEngineBridge.shared.noteLocalEmission(controllerKey: key)
+                } else if !hasCmdOrCtrl && input.ascii >= 0x20 && input.ascii <= 0x7E && resp.preedit_text.isEmpty {
+                    ChimeEngineBridge.shared.noteLocalEmission(controllerKey: key)
+                }
+            }
         }
         // In English mode (or unhandled shortcuts), never clobber the client's text state with an
         // unnecessary `setMarkedText("")` when there was no active preedit!

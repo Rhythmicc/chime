@@ -1739,3 +1739,65 @@ fn test_issue71_import_external_asset_handles_encodings_formats_and_chimesync() 
     std::fs::write(&bad_sync, "{not valid json").unwrap();
     assert!(engine.import_external_asset(&bad_sync).is_err());
 }
+
+#[test]
+fn emoji_and_idle_tab_clear_left_context_without_leaking_pangu_spacing() {
+    let mut cfg = ChimeConfig::default();
+    cfg.pangu_spacing = true;
+    let mut lex = Lexicon::with_builtin_seed();
+    lex.insert_pinyin_word("你好", "ni hao", -2.0, false);
+    let mut engine = ChimeEngine::with_custom_assets(
+        cfg,
+        lex,
+        UserStore::new(),
+        #[cfg(feature = "neural-mlx")]
+        None,
+        TuningConfig::default(),
+    );
+    let sid = engine.create_session("com.microsoft.VSCode");
+    let now = 1_720_000_000_u64;
+
+    // 1. Commit CJK (`你好`), then commit an Emoji candidate (`MatchKind::Emoji`) — subsequent
+    //    ASCII digit must NOT inherit stale `你好` and insert a spurious Pangu space.
+    for &b in b"nihao" {
+        let _ = engine.process_key(sid, key(b, 0), now);
+    }
+    let committed = engine.process_key(sid, key(b' ', 49), now);
+    assert_eq!(committed.committed_text, "你好");
+
+    let mut emoji_idx = None;
+    for &b in b"haha" {
+        let _ = engine.process_key(sid, key(b, 0), now + 1);
+    }
+    let slice = engine.candidates_slice(sid, 0, 30);
+    for (i, c) in slice.candidates.iter().enumerate() {
+        if c.kind == chime_decoder::MatchKind::Emoji {
+            emoji_idx = Some(i);
+            break;
+        }
+    }
+    if let Some(eidx) = emoji_idx {
+        let er = engine.select_candidate_global(sid, eidx, now + 2);
+        assert!(!er.committed_text.is_empty());
+        let digit = engine.process_key(sid, key(b'1', 0), now + 3);
+        assert!(
+            !digit.committed_text.starts_with(' '),
+            "emoji commit must clear rolling left_context so trailing digits never inherit stale \
+             CJK spacing: {digit:?}"
+        );
+    } else {
+        let _ = engine.process_key(sid, key(0, 53), now + 2);
+    }
+
+    // 2. Idle Tab with no ghost clears rolling left_context so subsequent digits do not get spaced.
+    for &b in b"nihao" {
+        let _ = engine.process_key(sid, key(b, 0), now + 10);
+    }
+    let _ = engine.process_key(sid, key(b' ', 49), now + 10);
+    let _ = engine.process_key(sid, key(0, 48), now + 11); // Tab
+    let digit = engine.process_key(sid, key(b'2', 0), now + 12);
+    assert!(
+        !digit.committed_text.starts_with(' '),
+        "idle Tab must clear rolling left_context: {digit:?}"
+    );
+}

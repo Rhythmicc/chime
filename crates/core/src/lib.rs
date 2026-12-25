@@ -2175,6 +2175,8 @@ impl ChimeEngine {
                         self.maybe_dispatch_neural_ghost(idx);
                         return self.build_snapshot(idx, true, ghost);
                     }
+                    self.sessions[idx].left_context.clear();
+                    self.sessions[idx].last_committed_char = None;
                     self.sessions[idx].ghost_suggestion = None;
                     self.sessions[idx].ghost_dismissed = false;
                 }
@@ -3302,6 +3304,11 @@ impl ChimeEngine {
                 output.push_str(&spaced_prefix);
             }
             output.push_str(&chosen.text);
+            // Clear rolling `left_context` so characters typed before an emoji/kaomoji never
+            // leak into subsequent Pangu auto-spacing or decimal/colon punctuation exemptions,
+            // while keeping the emoji itself out of neural LM context.
+            self.sessions[idx].left_context.clear();
+            self.sessions[idx].last_committed_char = None;
             self.sessions[idx].clear_composing();
             self.sessions[idx].ghost_suggestion = None;
             return self.build_snapshot(idx, true, output);
@@ -3807,7 +3814,8 @@ impl ChimeEngine {
                 self.sessions[idx].record_emitted_text("\n");
             } else if matches!(
                 event.virtual_key(),
-                VirtualKey::Left
+                VirtualKey::Tab
+                    | VirtualKey::Left
                     | VirtualKey::Right
                     | VirtualKey::Up
                     | VirtualKey::Down
