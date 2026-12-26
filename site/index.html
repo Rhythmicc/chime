@@ -155,7 +155,7 @@
       <div class="container">
         <div class="section-header">
           <p class="eyebrow" data-i18n="bench.eyebrow">零泄露官方评测基准（键盘 22,328 条 + 离线语音全消融矩阵）</p>
-          <h2 data-i18n="bench.title">端到端准确率与内存演进（v0.10.0 → v0.45.3 · Tensa 0.12 零 unsafe 原生 Metal 3.1 + 黏着多音字防护与 Top-5 黄金漏斗 + 2,050 项正交 E2E 加固 + 统一中文数字 ITN）</h2>
+          <h2 data-i18n="bench.title">端到端准确率与内存演进（v0.10.0 → v0.45.4 · Tensa 0.12 零 unsafe 原生 Metal 3.1 + 单字语素重构与同音词乒乓根治 + Top-5 黄金漏斗 + 2,050 项正交 E2E 加固）</h2>
           <p data-i18n="bench.desc">
             键盘侧覆盖 5 套官方测试集（含 <code>test_holdout</code> 1,010 条与 <code>test_holdout_10k</code> 10,000 条严格盲测）；语音侧覆盖 <code>FLEURS</code>、<code>ASCEND</code> 真实人声中英混说、<code>Bilingual-Tech-30</code>（75 实体）、<code>Deliver-75</code> 与 <code>W12-Grad24</code> 毕业套件。
           </p>
@@ -247,7 +247,7 @@
                 <td class="num"><strong>82.07%</strong> (Hit@5 91.25%)</td>
               </tr>
               <tr class="highlight">
-                <td><code>v0.36.0–v0.45.3</code> · <strong>Tensa 0.12 全栈零 MLX / 零 <code>unsafe</code> 原生 Metal 3.1（键盘 + <code>tensa-qwen3</code>/<code>tensa-qwen3-asr</code> + 黏着多音字防护与 Top-5 黄金漏斗 + 2,050 项正交 E2E 全链路加固 + OOV 人名原生记忆 + 强类型生命周期闭环 + 双拼模糊音/日期防闪烁 + 无冲突 Caps Lock + 端侧夜间自进化 <code>BI-12L</code> Micro-LoRA + 三阶段正交语音管线 + 统一数字 ITN 引擎 + <code>Rewrite-LoRA v16</code> · 0 C++ 依赖）</strong></td>
+                <td><code>v0.36.0–v0.45.4</code> · <strong>Tensa 0.12 全栈零 MLX / 零 <code>unsafe</code> 原生 Metal 3.1（键盘 + <code>tensa-qwen3</code>/<code>tensa-qwen3-asr</code> + 单字语素重构与同音词乒乓根治 + 黏着多音字防护与 Top-5 黄金漏斗 + 2,050 项正交 E2E 全链路加固 + OOV 人名原生记忆 + 强类型生命周期闭环 + 双拼模糊音/日期防闪烁 + 无冲突 Caps Lock + 端侧夜间自进化 <code>BI-12L</code> Micro-LoRA + 三阶段正交语音管线 + 统一数字 ITN 引擎 + <code>Rewrite-LoRA v16</code> · 0 C++ 依赖）</strong></td>
                 <td class="num"><strong>139.6 MB</strong></td>
                 <td class="num"><strong>95.55%</strong> (Hit@3 98.81%)</td>
                 <td class="num"><strong>95.35%</strong> (+0.10% vs MLX)</td>
@@ -262,9 +262,9 @@
           <table class="bench-table">
             <thead>
               <tr>
-                <th>v0.45.3 全栈零 MLX 原生 Metal 3.1 vs MLX 实测对比（Apple M5 Pro 本机）</th>
+                <th>v0.45.4 全栈零 MLX 原生 Metal 3.1 vs MLX 实测对比（Apple M5 Pro 本机）</th>
                 <th class="num">v0.35.0 MLX 基线</th>
-                <th class="num">v0.45.3 全栈零 MLX Metal 3.1</th>
+                <th class="num">v0.45.4 全栈零 MLX Metal 3.1</th>
                 <th class="num">改善幅度</th>
               </tr>
             </thead>
@@ -429,7 +429,7 @@
                 <td class="num"><strong>短句 35 ms 极速 · 长句 &lt;=50% 占空比</strong></td>
               </tr>
               <tr class="highlight">
-                <td><code>v0.43.0–v0.45.3</code> · <strong>Tensa 0.12 <code>tensa-qwen3-asr</code> 零 <code>unsafe</code> 底座 + Typeless 混合双模免提语音 + 异形词规范化 + 第一性原理统一中文数字 ITN（含古文无量词守卫 E5）与数字守恒校验</strong></td>
+                <td><code>v0.43.0–v0.45.4</code> · <strong>Tensa 0.12 <code>tensa-qwen3-asr</code> 零 <code>unsafe</code> 底座 + Typeless 混合双模免提语音 + 异形词规范化 + 第一性原理统一中文数字 ITN（含古文无量词守卫 E5、算式中文标点保真与 35ms 快通）与数字守恒校验</strong></td>
                 <td class="num"><strong>0 额外权重</strong></td>
                 <td class="num"><strong>100 条门禁 100/100</strong></td>
                 <td class="num"><strong>反误伤 0.00% (0/27)</strong></td>
@@ -625,8 +625,24 @@ chime pack install /tmp/chime_private/personal-style.imepack</code></pre>
           <article class="release-card release-card-latest">
             <div class="release-head">
               <div class="release-meta">
-                <span class="release-tag">v0.45.3</span>
+                <span class="release-tag">v0.45.4</span>
                 <span class="release-badge-latest">最新</span>
+                <span class="release-date">2026-12-26</span>
+              </div>
+              <a class="release-link" href="https://github.com/tyrchen/chime/releases/tag/v0.45.4" target="_blank" rel="noopener">GitHub ↗</a>
+            </div>
+            <h3>单字语素词频重构、同音词乒乓互殴根治（自动静默迁移）、三四字首帧/模糊音/转置调优与语音算式标点保真</h3>
+            <ul class="release-list">
+              <li><strong>单字语素词频重构与 28 字上下文重排（<code>PR #159</code>）</strong>：收紧 <code>calibrate_modern_lexicon.py</code> 词内构词单字边缘折扣（<code>-0.95 → -0.35</code>）并增补 <code>其/ji</code>、<code>谷/yu</code> 书面读音守卫，重建词库后 <code>机/计/记/基/技</code>、<code>建/简/检/坚/减/健</code>、<code>育/预/域/遇</code>、<code>游/友/优/尤</code> 全面前移至第 1~2 页；单音节与 OOV 上下文批重排窗口扩至 28 字。</li>
+              <li><strong>同音词负反馈/混淆表乒乓根治与自动静默迁移（<code>PR #159</code>）</strong>：<code>record_negative_feedback</code> 改为双向对称抵消，高频对等同音词在 Route A 中仅给温和微调而非无视上下文的硬托底，夜间演化跳过双向互殴对；新增一次性自动静默迁移 <code>pingpong_cleanup_v1</code> 清理历史双向冲突记录与截断 ASCII 碎片（保留真实专名）。</li>
+              <li><strong>三四字首帧、模糊音、快打转置与语音体验打磨（<code>PR #159</code>）</strong>：新增句首语气词守卫（<code>baxingneng → 1. 把性能</code>）、下调神经模糊音附加罚分（<code>0.85 → 0.35</code>）与常见韵尾转置罚分（<code>gn→ng</code> / <code>na→an</code> / <code>oi→io</code>）、短词 Route A 合并等待收紧至 65 ms；纯数字算式句保留中文标点（<code>8×44，3×45。</code>），E4 成语与 E5 古文无量词数字跳过 Pass 2 实现 35 ms 快通。</li>
+            </ul>
+          </article>
+
+          <article class="release-card">
+            <div class="release-head">
+              <div class="release-meta">
+                <span class="release-tag">v0.45.3</span>
                 <span class="release-date">2026-12-26</span>
               </div>
               <a class="release-link" href="https://github.com/tyrchen/chime/releases/tag/v0.45.3" target="_blank" rel="noopener">GitHub ↗</a>
