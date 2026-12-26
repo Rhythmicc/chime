@@ -355,6 +355,11 @@ impl UserStore {
     }
 
     /// Records that the user rejected `rejected` and chose `preferred` for `reading`.
+    ///
+    /// Symmetric ping-pong neutralization: if the opposite direction `(preferred -> rejected)`
+    /// already exists for `reading` (e.g. context-dependent peers like `同意 ⇄ 统一` or `上线 ⇄
+    /// 上限`), cancel 1 count from the reverse entry instead of accumulating contradictory
+    /// static overrides that fight neural contextual disambiguation.
     pub fn record_negative_feedback(&mut self, reading: &str, rejected: &str, preferred: &str) {
         if rejected == preferred || reading.is_empty() {
             return;
@@ -363,6 +368,36 @@ impl UserStore {
         // `不`/`补`/`步`, `他`/`她`/`它`): choosing one over another is contextual, not a
         // lexicon error, and suppressing a common single char poisons future sentences.
         if rejected.chars().count() <= 1 && preferred.chars().count() <= 1 {
+            return;
+        }
+        // Cancel out opposite-direction ping-pong entries symmetrically.
+        if let Some(bucket) = self.negative_overrides.get_mut(reading)
+            && let Some(pos) = bucket
+                .iter()
+                .position(|(rej, pref, _)| rej == preferred && pref == rejected)
+        {
+            let remaining = bucket[pos].2.saturating_sub(1);
+            if remaining == 0 {
+                bucket.remove(pos);
+                if let Some(conn) = &self.conn
+                    && let Ok(mut stmt) = conn.prepare_cached(
+                        "DELETE FROM negative_feedback
+                         WHERE reading = ?1 AND rejected_surface = ?2 AND preferred_surface = ?3",
+                    )
+                {
+                    let _ = stmt.execute(params![reading, preferred, rejected]);
+                }
+            } else {
+                bucket[pos].2 = remaining;
+                if let Some(conn) = &self.conn
+                    && let Ok(mut stmt) = conn.prepare_cached(
+                        "UPDATE negative_feedback SET count = ?4
+                         WHERE reading = ?1 AND rejected_surface = ?2 AND preferred_surface = ?3",
+                    )
+                {
+                    let _ = stmt.execute(params![reading, preferred, rejected, remaining]);
+                }
+            }
             return;
         }
         let updated = self.upsert_negative_override_ram(reading, rejected, preferred, 1, true);

@@ -500,3 +500,114 @@ fn habit_memory_port_enforces_full_lifecycle_closure() {
     assert!(reopened.lookup_custom_phrases("luomo").is_empty());
     assert_eq!(reopened.habit_count(), 0);
 }
+
+#[test]
+fn pingpong_negative_feedback_cancels_symmetrically_and_migrates_legacy_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("pingpong.db");
+
+    // 1. Live symmetric cancellation on `record_negative_feedback`.
+    {
+        let mut store = UserStore::open_sqlite(&db_path).unwrap();
+        store.record_negative_feedback("tongyi", "同意", "统一");
+        store.record_negative_feedback("tongyi", "同意", "统一");
+        assert_eq!(
+            store
+                .candidate_authority("tongyi", "统一", 10_000)
+                .neg_pref_count,
+            2
+        );
+        // Choosing `同意` over `统一` cancels 1 count instead of inserting a ping-pong reverse row.
+        store.record_negative_feedback("tongyi", "统一", "同意");
+        let auth_tongyi = store.candidate_authority("tongyi", "统一", 10_000);
+        let auth_agree = store.candidate_authority("tongyi", "同意", 10_000);
+        assert_eq!(auth_tongyi.neg_pref_count, 1);
+        assert_eq!(auth_tongyi.neg_rej_count, 0);
+        assert_eq!(auth_agree.neg_pref_count, 0);
+        // Second reverse choice neutralizes both completely.
+        store.record_negative_feedback("tongyi", "统一", "同意");
+        assert_eq!(
+            store
+                .candidate_authority("tongyi", "统一", 10_000)
+                .neg_pref_count,
+            0
+        );
+    }
+
+    // 2. Automatic silent migration (`pingpong_cleanup_v1`) cleans historical ping-pong rows and
+    //    truncated ASCII fragments on reopen.
+    let legacy_db = dir.path().join("legacy_pingpong.db");
+    {
+        let conn = rusqlite::Connection::open(&legacy_db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE negative_feedback (
+                 reading TEXT NOT NULL,
+                 rejected_surface TEXT NOT NULL,
+                 preferred_surface TEXT NOT NULL,
+                 count INTEGER NOT NULL DEFAULT 1,
+                 PRIMARY KEY (reading, rejected_surface, preferred_surface)
+             );
+             CREATE TABLE personal_confusion_map (
+                 slip_norm TEXT PRIMARY KEY,
+                 slip_raw TEXT NOT NULL,
+                 canonical TEXT NOT NULL,
+                 context_tags TEXT NOT NULL DEFAULT '',
+                 confirm_count INTEGER NOT NULL DEFAULT 1,
+                 confidence REAL NOT NULL DEFAULT 0.6,
+                 source TEXT NOT NULL DEFAULT 'implicit_edit',
+                 last_seen_secs INTEGER NOT NULL DEFAULT 0,
+                 enabled INTEGER NOT NULL DEFAULT 1
+             );
+             INSERT INTO negative_feedback VALUES ('shangxian', '上限', '上线', 4);
+             INSERT INTO negative_feedback VALUES ('shangxian', '上线', '上限', 3);
+             INSERT INTO negative_feedback VALUES ('qingxi', '清洗', '清晰', 2);
+             INSERT INTO negative_feedback VALUES ('qingxi', '清晰', '清洗', 2);
+             INSERT INTO personal_confusion_map VALUES ('问题', '问题', '文体', '', 7, 0.99, \
+             'negative_feedback', 100, 1);
+             INSERT INTO personal_confusion_map VALUES ('文体', '文体', '问题', '', 3, 0.99, \
+             'negative_feedback', 100, 1);
+             INSERT INTO personal_confusion_map VALUES ('fly', 'fly', 'fl', '', 8, 0.99, \
+             'user_manual_edit', 100, 1);
+             INSERT INTO personal_confusion_map VALUES ('眼开', '眼开', '颜楷', '', 7, 0.99, \
+             'negative_feedback', 100, 1);",
+        )
+        .unwrap();
+    }
+    let migrated = UserStore::open_sqlite(&legacy_db).unwrap();
+    // `shangxian` 4 vs 3 -> net 1 in favor of `上线`, 0 for `上限`.
+    assert_eq!(
+        migrated
+            .candidate_authority("shangxian", "上线", 10_000)
+            .neg_pref_count,
+        1
+    );
+    assert_eq!(
+        migrated
+            .candidate_authority("shangxian", "上限", 10_000)
+            .neg_pref_count,
+        0
+    );
+    // `qingxi` 2 vs 2 -> completely neutralized!
+    assert_eq!(
+        migrated
+            .candidate_authority("qingxi", "清晰", 10_000)
+            .neg_pref_count,
+        0
+    );
+    assert_eq!(
+        migrated
+            .candidate_authority("qingxi", "清洗", 10_000)
+            .neg_pref_count,
+        0
+    );
+    // Mutual opposite `问题 ⇄ 文体` and truncated `fly -> fl` purged; genuine `眼开 -> 颜楷` kept!
+    let slips: Vec<&str> = migrated
+        .personal_confusions()
+        .iter()
+        .map(|c| c.slip_norm.as_str())
+        .collect();
+    assert!(!slips.contains(&"问题"));
+    assert!(!slips.contains(&"文体"));
+    assert!(!slips.contains(&"fly"));
+    assert!(slips.contains(&"眼开"));
+}

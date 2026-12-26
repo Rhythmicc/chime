@@ -1234,3 +1234,24 @@ fn single_accidental_bound_polyphone_habit_does_not_resurface() {
         "valid compound `我给予` must remain eligible: {out_compound:?}"
     );
 }
+
+#[test]
+fn sentence_initial_final_particle_never_hijacks_ba_plus_noun() {
+    let mut lex = Lexicon::new();
+    lex.insert_pinyin_word("吧", "ba", -2.2, false);
+    lex.insert_pinyin_word("把", "ba", -2.4, false);
+    lex.insert_pinyin_word("好", "hao", -2.0, false);
+    lex.insert_pinyin_word("性能", "xing neng", -3.2, false);
+    let store = UserStore::new();
+    let decoder = LatticeDecoder::new();
+
+    // Multi-syllable `baxingneng` must prefer `把性能` over sentence-initial `吧性能`.
+    let out = decoder.decode("baxingneng", &lex, &store, &DecodeContext::default());
+    assert_eq!(out[0].text, "把性能", "unexpected candidates: {out:?}");
+
+    // Counter-examples: 1-syllable `ba` and sentence-final `haoba` keep `吧` intact.
+    let out_single = decoder.decode("ba", &lex, &store, &DecodeContext::default());
+    assert_eq!(out_single[0].text, "吧");
+    let out_final = decoder.decode("haoba", &lex, &store, &DecodeContext::default());
+    assert_eq!(out_final[0].text, "好吧");
+}

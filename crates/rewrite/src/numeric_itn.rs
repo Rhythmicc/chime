@@ -1661,7 +1661,11 @@ pub fn contains_candidate_spoken_chinese_number(draft: &str) -> bool {
         if span.script != NumScript::Chinese {
             continue;
         }
-        if span.is_bare_magnitude || is_inside_protected_idiom(&chars, span.start, span.end) {
+        if span.is_bare_magnitude
+            || is_inside_protected_idiom(&chars, span.start, span.end)
+            || is_multi_zh_fixed_idiom_or_holiday(&chars, span.start, span.end)
+            || is_bare_classical_classifierless_numeral(&chars, span.start, span.end)
+        {
             continue;
         }
 
@@ -2096,6 +2100,9 @@ mod tests {
             "信心十足",
             "千万别忘了",
             "万一出错了",
+            "八百标兵奔北坡。",
+            "八百壮士守四行。",
+            "十万火急，三十六计。",
         ] {
             assert!(
                 !contains_candidate_spoken_chinese_number(s),

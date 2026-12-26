@@ -438,7 +438,7 @@ impl LatticeDecoder {
                 .find(|c| c.kind != MatchKind::Completion)
                 .map_or(f32::NEG_INFINITY, |c| c.score);
             let score_margin = if contextual_single_syl { 8.5 } else { 6.8 };
-            let batch_cap = if contextual_single_syl { 20 } else { 22 };
+            let batch_cap = if contextual_single_syl { 28 } else { 22 };
             let mut scored_indices: Vec<usize> = full_candidates
                 .iter()
                 .enumerate()
@@ -767,15 +767,16 @@ impl LatticeDecoder {
                 .then_with(|| b.score.total_cmp(&a.score))
         });
 
-        // When stepping through an OOV phrase with left context (`玉` + `guigou`), contextually
-        // rerank the top leading single-character candidates in open-prefix mode so `桂` rises
-        // immediately into the top slots instead of staying buried by static unigram frequency!
+        // Contextually rerank the top 28 leading single-character candidates in open-prefix mode
+        // whenever stepping through an OOV phrase OR typing a single syllable with left context
+        // (`很` + `ji` -> `急`, `的` + `jian` -> `减`/`简`), so everyday target characters surface
+        // immediately on Page 1 instead of requiring multi-page linear paging!
         if is_oov_fragmented
             && has_left_ctx
             && single_char_cands.len() >= 2
             && let Some(reranker) = &self.reranker
         {
-            let top_k = single_char_cands.len().min(16);
+            let top_k = single_char_cands.len().min(28);
             let bonuses = reranker.score_contextual_open_batch(
                 ctx.left_context,
                 ctx.app_bundle_id,

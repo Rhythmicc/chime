@@ -499,7 +499,7 @@ pub fn is_bound_archaic_polyphone_reading(ch: char, syllable: &str) -> bool {
         (ch, syllable),
         ('的', "di")
             | ('会', "kuai")
-            | ('给' | '奇', "ji")
+            | ('给' | '奇' | '其', "ji")
             | ('说', "shui")
             | ('大', "dai")
             | ('数', "shuo")
@@ -511,6 +511,7 @@ pub fn is_bound_archaic_polyphone_reading(ch: char, syllable: &str) -> bool {
             | ('埋', "man")
             | ('脉', "mo")
             | ('差', "ci")
+            | ('谷', "yu")
     )
 }
 

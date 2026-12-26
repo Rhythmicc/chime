@@ -825,14 +825,14 @@ impl LatticeDecoder {
                     };
 
                     // Bound/archaic single-char heteronym guard (e.g. `给/ji`, `会/kuai`, `的/di`,
-                    // `说/shui`): prevents Stage 1 from stitching bogus multi-char strings like
-                    // `wojiyong -> 我给用` or `wokuailai -> 我会来` (which then get hijacked by the
-                    // neural LM's everyday reading probability `wǒ gěi` / `wǒ huì`), while keeping
-                    // ALL multi-char dictionary compounds (`给予`, `供给`, `自给自足`, `会计`,
-                    // `目的`, `游说`, `大夫`, `恐吓`, `埋怨`) at full strength (`seq.len() >= 2`)!
+                    // `说/shui`) + sentence-initial final-particle guard
+                    // (`吧/吗/呢/啊/呀/啦/嘛/呗/哦` starting a multi-syllable query like
+                    // `baxingneng -> 把性能` instead of `吧性能`, while keeping 1-syllable `ba ->
+                    // 吧`, sentence-final `好吧`, and multi-char dictionary words like
+                    // `吧台`/`阿姨` completely untouched).
                     let bound_polyphone_pen = if is_single_char && seq.len() == 1 {
                         let syl_str = chime_phonetics::canonical_syllable(seq[0]);
-                        if entry.surface.chars().next().is_some_and(|ch| {
+                        let archaic_pen = if entry.surface.chars().next().is_some_and(|ch| {
                             chime_phonetics::is_bound_archaic_polyphone_reading(ch, syl_str)
                         }) {
                             if start == 0 && cur_end == n {
@@ -842,7 +842,18 @@ impl LatticeDecoder {
                             }
                         } else {
                             0.0
-                        }
+                        };
+                        let initial_final_particle_pen = if start == 0
+                            && cur_end < n
+                            && matches!(
+                                entry.surface.as_str(),
+                                "吧" | "吗" | "呢" | "啊" | "呀" | "啦" | "嘛" | "呗" | "哦"
+                            ) {
+                            -2.6
+                        } else {
+                            0.0
+                        };
+                        archaic_pen + initial_final_particle_pen
                     } else {
                         0.0
                     };

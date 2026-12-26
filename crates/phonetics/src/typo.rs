@@ -257,12 +257,21 @@ pub fn generate_typo_variants(token: &str) -> SmallVec<[(SyllableId, TypoEdit); 
         if buf[i] == buf[i + 1] {
             continue;
         }
+        let is_common_nasal_or_final_swap = matches!(
+            (buf[i + 1], buf[i]),
+            (b'g', b'n') | (b'n', b'a') | (b'o', b'i')
+        );
+        let swap_cost = if is_common_nasal_or_final_swap {
+            0.55
+        } else {
+            0.85
+        };
         buf.swap(i, i + 1);
         if let Ok(candidate) = std::str::from_utf8(&buf[..len])
             && let Some(id) = lookup_syllable(candidate)
             && !out.iter().any(|(existing, _)| *existing == id)
         {
-            out.push((id, TypoEdit::AdjacentSwap { cost: 0.85 }));
+            out.push((id, TypoEdit::AdjacentSwap { cost: swap_cost }));
         }
         buf.swap(i, i + 1);
     }

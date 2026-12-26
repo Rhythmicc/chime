@@ -59,7 +59,7 @@ pub struct ChannelConfig {
 impl Default for ChannelConfig {
     fn default() -> Self {
         Self {
-            fuzzy_extra_cost: 0.85,
+            fuzzy_extra_cost: 0.35,
             typo_noncanonical_base_cost: 2.10,
             typo_canonical_neighbor_base_cost: 3.80,
             max_canonical_neighbor_dist_cost: 1.35,

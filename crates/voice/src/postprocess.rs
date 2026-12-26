@@ -678,7 +678,7 @@ pub(crate) fn normalize_script_punctuation_and_spacing(input: &str) -> String {
                 chars[i] = if chars[i] == '；' { ';' } else { ',' };
             }
         }
-    } else {
+    } else if input.chars().any(|c| c.is_ascii_alphabetic()) {
         for ch in &mut chars {
             *ch = match *ch {
                 '，' | '、' => ',',
@@ -1041,6 +1041,20 @@ mod tests {
         assert_eq!(
             clean_transcript_with_style("十六比九，零下五度", VoiceOutputStyle::Raw),
             "十六比九，零下五度"
+        );
+        // 5. Pure arithmetic/numeric expressions preserve Chinese punctuation instead of
+        //    misclassifying them as pure English (`8×44，3×45。`, never `8×44,3×45.`).
+        assert_eq!(
+            super::normalize_script_punctuation_and_spacing("8×44，3×45。"),
+            "8×44，3×45。"
+        );
+        assert_eq!(
+            super::normalize_script_punctuation_and_spacing("0.19×6.28。"),
+            "0.19×6.28。"
+        );
+        assert_eq!(
+            super::normalize_script_punctuation_and_spacing("Hello world，nice。"),
+            "Hello world, nice."
         );
     }
 }

@@ -396,7 +396,9 @@ def main() -> None:
             key = (word, py)
             lex_entries[key] = max(lex_entries.get(key, -99.0), zipf_to_word_lp(eff_z))
 
-    # Single-character priors: standalone `wordfreq` Zipf with marginal `- 0.95` starvation floor!
+    # Single-character priors: combine standalone Zipf with a calibrated morpheme-marginal floor
+    # (`- 0.35`, previously `- 0.95` which starved modern bound morphemes like `减/简/检/键/机/记/
+    # 技/急/预/遇/育/玉/优/游` behind standalone literary characters like `兼/剑/欲/逾/及/即/既`).
     total_char_mass = sum(char_marginal_prob.values()) or 1.0
     all_char_keys = set(char_standalone_lp.keys()) | set(char_marginal_prob.keys())
     for key in all_char_keys:
@@ -412,10 +414,10 @@ def main() -> None:
         if mass > 1e-8:
             m_zipf = math.log10(mass) + 9.0
             if m_zipf >= 2.60:
-                lp_marg_floor = max(-6.40, min(-3.05, -6.30 + (m_zipf - 2.60) * 0.82)) - 0.95
+                lp_marg_floor = max(-6.40, min(-2.85, -6.30 + (m_zipf - 2.60) * 0.82)) - 0.35
         lp_q_floor = -99.0
         if ch in qwen_zipf and qwen_zipf[ch] >= 3.20:
-            lp_q_floor = max(-6.20, min(-3.20, -6.30 + (qwen_zipf[ch] - 2.40) * 0.80)) - 0.65
+            lp_q_floor = max(-6.20, min(-3.10, -6.30 + (qwen_zipf[ch] - 2.40) * 0.80)) - 0.35
         best_lp = max(lp_stand, lp_marg_floor, lp_q_floor)
         if best_lp > -6.45:
             lex_entries[key] = max(lex_entries.get(key, -99.0), best_lp)

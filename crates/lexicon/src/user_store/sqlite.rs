@@ -152,6 +152,7 @@ impl UserStore {
         }
 
         let mut store = Self::new();
+        Self::migrate_pingpong_overrides_once(&conn);
         store.load_tables_from_conn(&conn)?;
         store.conn = Some(conn);
 
@@ -176,6 +177,117 @@ impl UserStore {
             let _ = store.migrate_personalization_silent(now_secs);
         }
         Ok(store)
+    }
+
+    /// One-time automatic silent migration (`pingpong_cleanup_v1`) that neutralizes historical
+    /// bidirectional ping-pong pairs in `negative_feedback` (`同意 ⇄ 统一`, `上线 ⇄ 上限`,
+    /// `回复 ⇄ 恢复`, `消费 ⇄ 小费`, `清晰 ⇄ 清洗`) and purges mutual opposite or truncated ASCII
+    /// fragment rows in `personal_confusion_map` (`问题 ⇄ 文体`, `上线 ⇄ 上限`, `fly -> fl`).
+    fn migrate_pingpong_overrides_once(conn: &Connection) {
+        let already_done: bool = conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'pingpong_cleanup_v1'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .is_ok_and(|v| v == "1");
+        if already_done {
+            return;
+        }
+
+        // 1. Cancel mutual opposite entries in `negative_feedback`.
+        let mut neg_rows: Vec<(String, String, String, u32)> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT reading, rejected_surface, preferred_surface, count FROM negative_feedback",
+        ) && let Ok(mut rows) = stmt.query([])
+        {
+            while let Ok(Some(row)) = rows.next() {
+                if let (Ok(r), Ok(rej), Ok(pref), Ok(c)) = (
+                    row.get::<_, String>(0),
+                    row.get::<_, String>(1),
+                    row.get::<_, String>(2),
+                    row.get::<_, u32>(3),
+                ) {
+                    neg_rows.push((r, rej, pref, c));
+                }
+            }
+        }
+        let mut canceled_pairs: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for (i, (r1, a1, b1, c1)) in neg_rows.iter().enumerate() {
+            for (r2, a2, b2, c2) in &neg_rows[(i + 1)..] {
+                if r1 == r2 && a1 == b2 && b1 == a2 {
+                    canceled_pairs.insert((a1.clone(), b1.clone()));
+                    canceled_pairs.insert((b1.clone(), a1.clone()));
+                    let cancel = (*c1).min(*c2);
+                    let rem1 = c1.saturating_sub(cancel);
+                    let rem2 = c2.saturating_sub(cancel);
+                    for (rej, pref, rem) in [(a1, b1, rem1), (a2, b2, rem2)] {
+                        if rem == 0 {
+                            let _ = conn.execute(
+                                "DELETE FROM negative_feedback
+                                 WHERE reading = ?1 AND rejected_surface = ?2
+                                   AND preferred_surface = ?3",
+                                params![r1, rej, pref],
+                            );
+                        } else {
+                            let _ = conn.execute(
+                                "UPDATE negative_feedback SET count = ?4
+                                 WHERE reading = ?1 AND rejected_surface = ?2
+                                   AND preferred_surface = ?3",
+                                params![r1, rej, pref, rem],
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Purge mutual opposite pairs and truncated 2-letter lowercase ASCII fragments from
+        //    `personal_confusion_map`.
+        let mut conf_rows: Vec<(String, String, String)> = Vec::new();
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT slip_norm, canonical, source FROM personal_confusion_map")
+            && let Ok(mut rows) = stmt.query([])
+        {
+            while let Ok(Some(row)) = rows.next() {
+                if let (Ok(s), Ok(c), Ok(src)) = (
+                    row.get::<_, String>(0),
+                    row.get::<_, String>(1),
+                    row.get::<_, String>(2),
+                ) {
+                    conf_rows.push((s, c, src));
+                }
+            }
+        }
+        let mut to_delete: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (slip, canon, src) in &conf_rows {
+            let canon_norm = crate::normalize_confusion_slip(canon);
+            let has_reverse = conf_rows.iter().any(|(s2, c2, _)| {
+                *s2 == canon_norm && crate::normalize_confusion_slip(c2) == *slip
+            });
+            let is_canceled_neg = src == "negative_feedback"
+                && canceled_pairs.contains(&(slip.clone(), canon.clone()));
+            let is_truncated_ascii = canon.len() <= 2
+                && canon.bytes().all(|b| b.is_ascii_lowercase())
+                && slip.len() >= 3
+                && slip.bytes().all(|b| b.is_ascii_lowercase());
+            if has_reverse || is_canceled_neg || is_truncated_ascii {
+                to_delete.insert(slip.clone());
+            }
+        }
+        for slip in to_delete {
+            let _ = conn.execute(
+                "DELETE FROM personal_confusion_map WHERE slip_norm = ?1",
+                params![slip],
+            );
+        }
+
+        let _ = conn.execute(
+            "INSERT INTO sync_meta (key, value) VALUES ('pingpong_cleanup_v1', '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        );
     }
 
     pub(super) fn load_tables_from_conn(&mut self, conn: &Connection) -> rusqlite::Result<()> {

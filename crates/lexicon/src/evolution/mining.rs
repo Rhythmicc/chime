@@ -1064,9 +1064,16 @@ pub fn mine_implicit_edits(
         }
     }
 
-    // 3. Repeated `negative_feedback` overrides (`count >= 2`) for entity-grade confusions.
+    // 3. Repeated `negative_feedback` overrides (`count >= 2`) for entity-grade confusions. Skip
+    //    bidirectional ping-pong pairs where both `(A -> B)` and `(B -> A)` exist for the same
+    //    reading (context-dependent homophone peers like `同意 ⇄ 统一`, `上线 ⇄ 上限`, `问题 ⇄
+    //    文体`, `回复 ⇄ 恢复`).
     for (reading, rejected, preferred, count) in negative_feedback {
-        if *count >= 2
+        let has_reverse = negative_feedback.iter().any(|(r, rej, pref, c)| {
+            r == reading && rej == preferred && pref == rejected && *c > 0
+        });
+        if !has_reverse
+            && *count >= 2
             && is_safe_confusion_pair(rejected, preferred)
             && pair_passes_structural_plausibility(rejected, preferred)
         {

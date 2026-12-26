@@ -182,9 +182,9 @@ impl ChimeEngine {
             let ms = if burst_coalesce_ms > 0 {
                 burst_coalesce_ms
             } else if raw_clone.len() >= 10 {
-                150
+                120
             } else {
-                115
+                65
             };
             (Duration::ZERO, Duration::from_millis(ms))
         } else if raw_clone.len() >= 6 {
@@ -428,14 +428,22 @@ impl ChimeEngine {
         // Jianpin such as `xjw -> 肖军伟`) must never be overwritten or banished to `tail_base`
         // when `BI-12L` assigns an OOV penalty to a rare name or omits a Jianpin candidate.
         let best_neural_score = merged_full.first().map_or(0.0_f32, |c| c.score);
-        let personal_protection = |text: &str, kind: MatchKind| -> (Option<f32>, f32) {
+        let best_neural_text = merged_full
+            .first()
+            .map_or("", |c| c.text.as_str())
+            .to_string();
+        let best_is_common_word = self
+            .lexicon
+            .lookup_cjk_static_log_prob(&best_neural_text)
+            .is_some_and(|lp| lp >= -4.85);
+        let personal_protection = |text: &str, kind: MatchKind| -> (Option<f32>, f32, f32) {
             if text.chars().count() < 2
                 || matches!(
                     kind,
                     MatchKind::CodeSwitch | MatchKind::Completion | MatchKind::Emoji
                 )
             {
-                return (None, 0.0);
+                return (None, 0.0, 0.0);
             }
             let auth = self
                 .user_store
@@ -443,19 +451,46 @@ impl ChimeEngine {
             let is_user_dict =
                 self.lexicon
                     .is_user_dict_match(&lookup_raw, text, self.config.scheme);
-            if auth.neg_rej_count > auth.neg_pref_count {
+            let net_rej = auth.neg_rej_count.saturating_sub(auth.neg_pref_count);
+            let net_pref = auth.neg_pref_count.saturating_sub(auth.neg_rej_count);
+            if net_rej > 0 {
+                let text_is_common = self
+                    .lexicon
+                    .lookup_cjk_static_log_prob(text)
+                    .is_some_and(|lp| lp >= -4.85);
+                // Keep peer common homophones (`同意`/`统一`, `上线`/`上限`) contestable by
+                // context instead of permanently burying one after a single contextual edit.
+                let scale = if text_is_common && best_is_common_word && net_rej < 4 {
+                    0.30
+                } else {
+                    0.80
+                };
                 #[allow(clippy::cast_precision_loss)]
-                let penalty = 0.80 * (auth.neg_rej_count.min(4) as f32);
-                return (None, penalty);
+                let penalty = scale * (net_rej.min(4) as f32);
+                return (None, penalty, 0.0);
             }
             let weight_bonus = (1.0 + auth.decayed_weight.max(0.0)).ln();
-            if auth.neg_pref_count >= 1 {
+            if net_pref >= 1 {
+                let text_is_common = self
+                    .lexicon
+                    .lookup_cjk_static_log_prob(text)
+                    .is_some_and(|lp| lp >= -4.85);
+                // Context-dependent common homophone peers (`同意 ⇄ 统一`, `上线 ⇄ 上限`,
+                // `回复 ⇄ 恢复`, `消费 ⇄ 小费`) receive a gentle tie-breaking nudge rather than a
+                // context-blind hard floor unless preference is overwhelming (`net_pref >= 4`).
+                // Rare/OOV personal entities (`颜楷`, `魏碑`, `落墨`, `张聚夫`) keep full
+                // authority.
+                if text_is_common && best_is_common_word && net_pref < 4 && !is_user_dict {
+                    #[allow(clippy::cast_precision_loss)]
+                    let gentle_nudge = 0.25 + 0.10 * (net_pref.min(3) as f32);
+                    return (None, 0.0, gentle_nudge);
+                }
                 #[allow(clippy::cast_precision_loss)]
                 let floor = best_neural_score
                     + 0.50
-                    + 0.25 * (auth.neg_pref_count.min(6) as f32)
+                    + 0.25 * (net_pref.min(6) as f32)
                     + weight_bonus * 0.20;
-                return (Some(floor), 0.0);
+                return (Some(floor), 0.0, 0.0);
             }
             // Newly coined OOV personal phrases (e.g. a personal name absent from `core.imedict`):
             // `BI-12L` naturally penalizes unseen character combinations, so 1 recent commit
@@ -467,7 +502,7 @@ impl ChimeEngine {
                 && crate::voice_bridge::is_oov_personal_cjk_phrase(&self.lexicon, text)
             {
                 let floor = best_neural_score + 0.35 + weight_bonus * 0.15;
-                return (Some(floor), 0.0);
+                return (Some(floor), 0.0, 0.0);
             }
             if (auth.commit_count >= 5 && auth.decayed_weight >= 2.0)
                 || (auth.commit_count >= 3
@@ -475,25 +510,25 @@ impl ChimeEngine {
                     && (is_user_dict || auth.is_custom_phrase || auth.is_consolidated))
             {
                 let floor = best_neural_score + 0.25 + weight_bonus * 0.25;
-                return (Some(floor), 0.0);
+                return (Some(floor), 0.0, 0.0);
             }
             if is_user_dict {
                 let floor = best_neural_score + 0.15 + weight_bonus * 0.15;
-                return (Some(floor), 0.0);
+                return (Some(floor), 0.0, 0.0);
             }
             if (auth.commit_count >= 2 && auth.decayed_weight >= 1.2)
                 || (auth.is_custom_phrase && auth.is_consolidated)
             {
                 let floor = best_neural_score - 0.15 + weight_bonus * 0.10;
-                return (Some(floor), 0.0);
+                return (Some(floor), 0.0, 0.0);
             }
-            (None, 0.0)
+            (None, 0.0, 0.0)
         };
 
         let mut protected_texts: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         for cand in &mut merged_full {
-            let (floor_opt, rej_penalty) = personal_protection(&cand.text, cand.kind);
+            let (floor_opt, rej_penalty, gentle_nudge) = personal_protection(&cand.text, cand.kind);
             if rej_penalty > 0.0 {
                 cand.score -= rej_penalty;
             } else if let Some(floor) = floor_opt {
@@ -501,6 +536,8 @@ impl ChimeEngine {
                     cand.score = floor;
                 }
                 protected_texts.insert(cand.text.clone());
+            } else if gentle_nudge > 0.0 {
+                cand.score += gentle_nudge;
             }
         }
 
@@ -511,7 +548,7 @@ impl ChimeEngine {
             if merged_seen.contains(&s1.text) {
                 continue;
             }
-            let (floor_opt, rej_penalty) = personal_protection(&s1.text, s1.kind);
+            let (floor_opt, rej_penalty, _gentle_nudge) = personal_protection(&s1.text, s1.kind);
             if rej_penalty == 0.0
                 && let Some(floor) = floor_opt
             {
@@ -664,21 +701,34 @@ impl ChimeEngine {
             })
             .count();
 
-        // OOV stepwise mode (`玉` + `guigou`): `lead_full_count <= 1` on a short/fragmented query
-        // (NOT a coherent long sentence `>= 5` chars whose #2..#5 intentionally show prefix words),
-        // followed by leading single-character candidates (`consumed_bytes < raw_clone.len()`).
-        // Contextually rerank the top 16 leading single chars in `OpenContextual` mode so `桂`
-        // jumps to the top!
+        // OOV stepwise mode (`玉` + `guigou`) or single-syllable contextual lookup (`很` + `ji`):
+        // contextually rerank the top 28 single chars in `OpenContextual` mode so the context-best
+        // character jumps straight onto Page 1!
         let is_long_sentence_lead = cands
             .first()
             .is_some_and(|c| c.consumed_bytes == raw_clone.len() && c.text.chars().count() >= 5);
-        if has_left_ctx && lead_full_count <= 1 && !is_long_sentence_lead {
+        let is_single_syl_cands = !cands.is_empty()
+            && cands
+                .iter()
+                .take(4)
+                .filter(|c| c.kind == MatchKind::Exact)
+                .all(|c| c.consumed_bytes == raw_clone.len() && c.text.chars().count() == 1);
+        if has_left_ctx && (is_single_syl_cands || (lead_full_count <= 1 && !is_long_sentence_lead))
+        {
             let sc_indices: Vec<usize> = cands
                 .iter()
                 .enumerate()
-                .skip(lead_full_count)
-                .filter(|(_, c)| c.consumed_bytes < raw_clone.len() && c.text.chars().count() == 1)
-                .take(16)
+                .skip(if is_single_syl_cands {
+                    0
+                } else {
+                    lead_full_count
+                })
+                .filter(|(_, c)| {
+                    (is_single_syl_cands || c.consumed_bytes < raw_clone.len())
+                        && c.text.chars().count() == 1
+                        && c.kind == MatchKind::Exact
+                })
+                .take(28)
                 .map(|(i, _)| i)
                 .collect();
             if sc_indices.len() >= 2 {
