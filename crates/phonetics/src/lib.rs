@@ -485,6 +485,35 @@ pub fn can_segment_strict_orthography(input: &str) -> bool {
     reach[n] != 0
 }
 
+/// Returns `true` if `(ch, syllable)` is a strictly bound or archaic heteronym reading that
+/// virtually never occurs as a standalone single character in modern Mandarin (e.g. `给/ji` only
+/// in `供给`/`给予`/`自给`/`补给`, `会/kuai` only in `会计`/`财会`, `的/di` only in `目的`/`的确`,
+/// `说/shui` only in `游说`/`说客`, `大/dai` only in `大夫`).
+///
+/// Multi-character dictionary compounds (`给予`, `供给`, `自给自足`, `会计`, `目的`, `的确`,
+/// `游说`, `大夫`, `恐吓`, `埋怨`, `秘鲁`, `参差`) match as multi-syllable words (`seq.len() >= 2`)
+/// and are completely unaffected by this guard.
+#[must_use]
+pub fn is_bound_archaic_polyphone_reading(ch: char, syllable: &str) -> bool {
+    matches!(
+        (ch, syllable),
+        ('的', "di")
+            | ('会', "kuai")
+            | ('给' | '奇', "ji")
+            | ('说', "shui")
+            | ('大', "dai")
+            | ('数', "shuo")
+            | ('度', "duo")
+            | ('省', "xing")
+            | ('石', "dan")
+            | ('秘', "bi")
+            | ('吓', "he")
+            | ('埋', "man")
+            | ('脉', "mo")
+            | ('差', "ci")
+    )
+}
+
 /// Extracts the initial key (1-char or `zh`/`ch`/`sh`) of a canonical syllable.
 #[must_use]
 pub fn extract_initial_head(syllable: &str) -> &str {
@@ -497,6 +526,17 @@ pub fn extract_initial_head(syllable: &str) -> &str {
         .chars()
         .next()
         .map_or("", |ch| &syllable[..ch.len_utf8()])
+}
+
+/// Returns `true` for high-frequency Traditional-only CJK characters (used both to detect
+/// Traditional left-context intent and to suppress stray Traditional beam leaks in Simplified
+/// mode).
+#[must_use]
+pub fn is_obvious_traditional_char(c: char) -> bool {
+    const TRADITIONAL_CHARS: &str = "這個來時說為會沒過點長經進開關學機體國發動對當還從與樣們\
+        歡樂愛聽覺認識轉換聯繫網頁圖畫氣歲買賣錢銀飛鐵門間離難雲風馬魚鳥龍廣應實業無見現問\
+        題義錯誤計軟寫讀請讓給邊頭裏裡後處條區號總結構級線組選擇錄鍵盤詞庫輸萬億華東車書電";
+    TRADITIONAL_CHARS.contains(c)
 }
 
 /// Formats a raw preedit buffer into human-friendly apostrophe-separated syllables

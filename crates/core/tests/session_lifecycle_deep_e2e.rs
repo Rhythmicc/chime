@@ -168,13 +168,16 @@ fn e2e_358_semicolon_apostrophe_quick_select_2nd_and_3rd() {
     let mut cfg = ChimeConfig::default();
     cfg.semicolon_apostrophe_select = true;
     let (mut eng, sid) = synthetic_engine(cfg);
-    let resp = type_ascii(&mut eng, sid, "nihao");
+    // Single-syllable `"ni"` exposes full-span homophones at slots #1/#2/#3 so `;` and `'`
+    // commit slots #2 and #3 directly; on `"nihao"` slot #2 is now clean leading char `你`
+    // (prefix split-select) rather than a forced-beam full-span hallucination.
+    let resp = type_ascii(&mut eng, sid, "ni");
     assert!(resp.candidates.len() >= 3);
     let second_expected = resp.candidates[1].text.clone();
     let sel2 = eng.process_key(sid, char_key(b';'), NOW);
     assert_eq!(sel2.committed_text, second_expected);
 
-    let resp2 = type_ascii(&mut eng, sid, "nihao");
+    let resp2 = type_ascii(&mut eng, sid, "ni");
     let third_expected = resp2.candidates[2].text.clone();
     let sel3 = eng.process_key(sid, char_key(b'\''), NOW);
     assert_eq!(sel3.committed_text, third_expected);

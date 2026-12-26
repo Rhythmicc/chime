@@ -88,21 +88,10 @@ fn polyphone_reading_prior_cost(token_surface: &str, syllable: &str) -> f32 {
     if chars.next().is_some() {
         return 0.0;
     }
+    if chime_phonetics::is_bound_archaic_polyphone_reading(ch, syllable) {
+        return -10.0;
+    }
     match (ch, syllable) {
-        ('的', "di")
-        | ('会', "kuai")
-        | ('给' | '奇', "ji")
-        | ('说', "shui")
-        | ('大', "dai")
-        | ('数', "shuo")
-        | ('度', "duo")
-        | ('省', "xing")
-        | ('石', "dan")
-        | ('秘', "bi")
-        | ('吓', "he")
-        | ('埋', "man")
-        | ('脉', "mo")
-        | ('差', "ci") => -2.2,
         ('和', "huo")
         | ('没', "mo")
         | ('着', "zhuo")

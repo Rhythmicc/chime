@@ -1394,9 +1394,88 @@ fn format_canonical_multi_zh(slice: &[char]) -> Option<String> {
     Some(val.to_string())
 }
 
+fn has_quantitative_numeral_prefix(chars: &[char], start: usize) -> bool {
+    const QUANTITATIVE_PREFIX_CHARS: &str = "第满减加乘除共约超达高低涨跌降升破剩花差赔赚收付\
+        报扣抵省增限占含存有是为到至从每近逾足整号码款型版级区栋楼层室桌路线队班组批期卷集\
+        章节条页行点分秒负正零多少了给要买卖";
+    const QUANTITATIVE_PREFIX_WORDS: &[&str] = &[
+        "大约",
+        "大概",
+        "一共",
+        "总共",
+        "超过",
+        "高达",
+        "达到",
+        "低于",
+        "高于",
+        "一加",
+        "华为",
+        "小米",
+        "苹果",
+        "三星",
+        "荣耀",
+        "型号",
+        "版本",
+        "端口",
+        "编号",
+        "房间号",
+    ];
+    if start == 0 {
+        return false;
+    }
+    let prev = chars[start - 1];
+    if prev.is_ascii_alphanumeric() || QUANTITATIVE_PREFIX_CHARS.contains(prev) {
+        return true;
+    }
+    let win_start = start.saturating_sub(3);
+    let prefix: String = chars[win_start..start].iter().collect();
+    QUANTITATIVE_PREFIX_WORDS
+        .iter()
+        .any(|p| prefix.ends_with(p))
+}
+
+fn is_modern_classifier_or_unit_char(next_ch: char, next2: Option<char>) -> bool {
+    const MODERN_UNIT_OR_CLASSIFIER_CHARS: &str = "元块角毛圆美欧港英镑万亿个名位人口只头匹条\
+        张把台部架辆艘列座栋间套件双对副支根棵朵颗粒片段节句字词行页篇本册卷集期版次遍趟场\
+        局轮批组队班排连营团年月周天日号时刻秒毫微纳米厘公千克斤两吨升度伏瓦安赫像寸倍成折分\
+        级档层楼室款种类样项道题门科家所户村镇县市省国左右多余以上下内外起止到至乘加减除比等\
+        岁钱箱盒瓶杯碗盘袋包帧核线路步招";
+    if next_ch == '回' {
+        return next2 != Some('合');
+    }
+    MODERN_UNIT_OR_CLASSIFIER_CHARS.contains(next_ch)
+}
+
+/// Returns `true` when a bare 2-char round Chinese numeral (`八百`, `五百`, `三百`, `三千`,
+/// `十万`, `十八`, `三十`, `四十`, `五十`, ...) is directly fused before a non-classifier Hanzi
+/// content word without any quantitative prefix or classifier/unit anchor — the defining
+/// grammatical signature of Classical/literary Chinese, idioms, proverbs, and tongue twisters
+/// (`八百标兵奔北坡`, `八百壮士`, `五百罗汉`, `十八罗汉`, `三千越甲`, `三千佳丽`, `三千世界`,
+/// `十万大军`, `三十而立`, `四十不惑`, `五十知天命`, `三百回合`, `八百里加急`, `飞流直下三千尺`).
+///
+/// Modern Chinese quantitative prose either uses a classifier/unit (`八百个标兵`, `八百名`,
+/// `八百人`, `一千元`, `二十五个方案`, `十五分钟`, `一百二十八GB`) or a quantitative prefix
+/// (`满三百减五十`, `满减三百`, `第三十七个`, `一加十三手机`), all of which continue to convert.
+fn is_bare_classical_classifierless_numeral(chars: &[char], start: usize, end: usize) -> bool {
+    let slice = &chars[start..end];
+    if slice.len() != 2 || !slice.iter().any(|&c| zh_unit_val(c).is_some()) {
+        return false;
+    }
+    let Some(&next_ch) = chars.get(end) else {
+        return false;
+    };
+    if !('\u{4E00}'..='\u{9FA5}').contains(&next_ch) {
+        return false;
+    }
+    if has_quantitative_numeral_prefix(chars, start) {
+        return false;
+    }
+    !is_modern_classifier_or_unit_char(next_ch, chars.get(end + 1).copied())
+}
+
 /// Primitive 2: converts remaining unambiguous multi-digit Chinese numerals (`一千元 -> 1000元`,
 /// `两千元 -> 2000元`, `满减三百 -> 满减300`, `第三十七个 -> 第37个`, `三万五 -> 3.5万`,
-/// `四零二 -> 402`, `二零二六 -> 2026`) under strictly four orthogonal exclusion predicates:
+/// `四零二 -> 402`, `二零二六 -> 2026`) under strictly five orthogonal exclusion predicates:
 /// - **E1 (Approximates)**: adjacent `几` (`几十`, `二十几`), `百八十`, or `ApproxPair` + unit
 ///   (`两三百`, `一二十`, already tokenized separately by `scan_int_spans`).
 /// - **E2 (Clock/lunar pair uniformity)**: `<zh_hour>点<zh_min>` (`八点十五`, `零点十五分`) and
@@ -1404,6 +1483,9 @@ fn format_canonical_multi_zh(slice: &[char]) -> Option<String> {
 /// - **E3 (Bare magnitude)**: spans starting with bare `百`/`千`/`万` (`百年`, `千万`, `千乘之国`).
 /// - **E4 (Fixed idiom/holiday lexicon)**: closed timeless table in
 ///   [`is_multi_zh_fixed_idiom_or_holiday`].
+/// - **E5 (Classical classifier-less bare round numeral)**: bare 2-char round numerals fused
+///   directly before a non-classifier Hanzi word without a quantitative prefix (`八百标兵奔北坡`,
+///   `八百壮士`, `五百罗汉`, `十八罗汉`, `三千越甲`, `十万大军`, `三十而立`, `三百回合`).
 fn reduce_canonical_multi_zh_numerals(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let n = chars.len();
@@ -1440,6 +1522,9 @@ fn reduce_canonical_multi_zh_numerals(input: &str) -> String {
             continue;
         }
         if is_multi_zh_fixed_idiom_or_holiday(&chars, span.start, span.end) {
+            continue;
+        }
+        if is_bare_classical_classifierless_numeral(&chars, span.start, span.end) {
             continue;
         }
         let slice = &chars[span.start..span.end];
@@ -1910,6 +1995,26 @@ mod tests {
                 "十万火急，三十六计，七十二变，十一假期，双十一，一五一十。"
             ),
             "十万火急，三十六计，七十二变，十一假期，双十一，一五一十。"
+        );
+        // E5 classical/literary classifier-less bare round numerals stay Hanzi, while
+        // modern classifier/unit equivalents still convert to Arabic.
+        for literary in [
+            "八百标兵奔北坡。",
+            "八百壮士守四行。",
+            "五百罗汉和十八罗汉。",
+            "三千越甲可吞吴，飞流直下三千尺。",
+            "三十而立，四十不惑，五十知天命。",
+            "大战三百回合，十万大军压境，八百里加急。",
+        ] {
+            assert_eq!(
+                normalize_structured_numeric_itn(literary),
+                literary,
+                "literary classifier-less numeral should stay Hanzi: {literary}"
+            );
+        }
+        assert_eq!(
+            normalize_structured_numeric_itn("八百个标兵，八百名士兵，八百人。"),
+            "800个标兵，800名士兵，800人。"
         );
         // Comparative `比` (`五比三大` must NOT become `5:3大`)
         assert_eq!(normalize_structured_numeric_itn("五比三大"), "五比三大");

@@ -433,8 +433,12 @@ fn e2e_319_custom_neural_reranker_flips_homophone_ranking() {
     let store = UserStore::new();
     let dec_base = LatticeDecoder::new();
     let base_cands = dec_base.decode("nihao", &lex, &store, &default_ctx());
-    let ni_idx = base_cands.iter().position(|c| c.text == "拟好").unwrap();
-    let mut scores = vec![-10.0_f32; base_cands.len()];
+    let full_cands: Vec<_> = base_cands
+        .iter()
+        .filter(|c| c.consumed_bytes == "nihao".len())
+        .collect();
+    let ni_idx = full_cands.iter().position(|c| c.text == "拟好").unwrap();
+    let mut scores = vec![-10.0_f32; full_cands.len()];
     scores[ni_idx] = 20.0;
 
     let dec_rerank = LatticeDecoder::new().with_reranker(Box::new(MockReranker { scores }));

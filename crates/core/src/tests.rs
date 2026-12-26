@@ -2397,3 +2397,153 @@ fn static_lexicon_lookup_trait_decouples_oov_classifier_for_unit_stubs() {
     assert!(!voice_bridge::is_oov_personal_cjk_phrase(&stub, "他很好"));
     assert!(voice_bridge::is_oov_personal_cjk_phrase(&stub, "张小三"));
 }
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn route_a_merge_keeps_short_phrase_top4_and_interleaves_overflow_before_rare_singles() {
+    use chime_decoder::{Candidate, MatchKind};
+    use chime_neural::NeuralBeamCandidate;
+
+    let engine = ChimeEngine::new(ChimeConfig::default());
+
+    // 1) 8-byte 3-char query (`wojiyong`): legacy `raw.len() <= 6` kept only 1 full-span when score
+    //    gap > 2.25; character-count aware keep_full must keep up to 4 exact full-span candidates
+    //    right on Page 1 ahead of partials, and put remaining overflow BEFORE rare single-char tail
+    //    (#7..#20).
+    let mut stage1_short: Vec<Candidate> = vec![Candidate {
+        text: "我既用".to_string(),
+        score: -8.0,
+        kind: MatchKind::Exact,
+        consumed_bytes: 8,
+    }];
+    let wo_singles = [
+        "我", "窝", "握", "卧", "沃", "蜗", "莴", "喔", "倭", "斡", "肟", "龌",
+    ];
+    for (i, ch) in wo_singles.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        stage1_short.push(Candidate {
+            text: (*ch).to_string(),
+            score: -10.0 - (i as f32) * 0.1,
+            kind: MatchKind::Exact,
+            consumed_bytes: 2,
+        });
+    }
+    let ncands_short: Vec<NeuralBeamCandidate> = [
+        ("我急用", -15.0),
+        ("我即用", -16.0),
+        ("我既用", -18.5),
+        ("我急拥", -21.5),
+        ("我喜歡", -22.0),
+    ]
+    .into_iter()
+    .map(|(text, score)| NeuralBeamCandidate {
+        text: text.to_string(),
+        score,
+        lm_log_prob: score,
+        channel_cost: 0.0,
+        is_exact: true,
+        consumed_bytes: 8,
+    })
+    .collect();
+
+    let merged_short = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "本地能不能先把这 10 款字体安装了，",
+        "wojiyong",
+        1_798_315_000,
+        &stage1_short,
+        ncands_short,
+    );
+    assert_eq!(merged_short[0].text, "我急用");
+    assert_eq!(
+        merged_short[1].text, "我即用",
+        "tight runner-up within 1.5 nats stays on Page 1: {merged_short:?}"
+    );
+    assert_eq!(
+        merged_short[2].text, "我",
+        "once no more plausible full-span words exist, leading single chars fill Page 1 \
+         immediately: {merged_short:?}"
+    );
+    assert!(
+        !merged_short.iter().any(|c| c.text == "我急拥"),
+        "extreme forced-beam garbage (> 5.5 nats ungrounded) must be pruned: {merged_short:?}"
+    );
+    assert!(
+        !merged_short.iter().any(|c| c.text == "我喜歡"),
+        "stray Traditional variant must be filtered in Simplified mode: {merged_short:?}"
+    );
+    let pos_overflow = merged_short
+        .iter()
+        .position(|c| c.text == "我既用")
+        .expect("moderate runner-up `我既用` must land on Page 2");
+    let pos_rare_single = merged_short
+        .iter()
+        .position(|c| c.text == "龌")
+        .expect("rare single char `龌` must stay reachable");
+    assert!(
+        pos_overflow < pos_rare_single && pos_overflow <= 10,
+        "full-span overflow (`我既用` at {pos_overflow}) must appear on Page 2 before rare single \
+         tail (`龌` at {pos_rare_single}): {merged_short:?}"
+    );
+
+    // 2) 5-char sentence: tight #2 stays on Page 1, and #3/#4 overflow appears immediately after
+    //    prefix words + top 6 single chars (strictly before rare single chars #7..#12).
+    let mut stage1_long: Vec<Candidate> = vec![
+        Candidate {
+            text: "今天天气真好".to_string(),
+            score: -7.0,
+            kind: MatchKind::Exact,
+            consumed_bytes: 21,
+        },
+        Candidate {
+            text: "今天".to_string(),
+            score: -9.0,
+            kind: MatchKind::Exact,
+            consumed_bytes: 7,
+        },
+    ];
+    for (i, ch) in wo_singles.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        stage1_long.push(Candidate {
+            text: (*ch).to_string(),
+            score: -10.0 - (i as f32) * 0.1,
+            kind: MatchKind::Exact,
+            consumed_bytes: 3,
+        });
+    }
+    let ncands_long: Vec<NeuralBeamCandidate> = [
+        ("今天天气真好", -12.0),
+        ("今天天气正好", -13.5),
+        ("今天天气真号", -16.0),
+        ("今天天气珍好", -17.0),
+    ]
+    .into_iter()
+    .map(|(text, score)| NeuralBeamCandidate {
+        text: text.to_string(),
+        score,
+        lm_log_prob: score,
+        channel_cost: 0.0,
+        is_exact: true,
+        consumed_bytes: 21,
+    })
+    .collect();
+    let merged_long = engine.merge_route_a_candidates(
+        "com.apple.Notes",
+        "",
+        "jintiantianqizhenhao",
+        1_798_315_000,
+        &stage1_long,
+        ncands_long,
+    );
+    assert_eq!(merged_long[1].text, "今天天气正好");
+    let pos_long3 = merged_long
+        .iter()
+        .position(|c| c.text == "今天天气真号")
+        .unwrap();
+    let pos_rare = merged_long.iter().position(|c| c.text == "龌").unwrap();
+    assert!(
+        pos_long3 < pos_rare && pos_long3 <= 10,
+        "sentence full-span #3 (`{pos_long3}`) must land on Page 2 before rare singles \
+         (`{pos_rare}`)"
+    );
+}

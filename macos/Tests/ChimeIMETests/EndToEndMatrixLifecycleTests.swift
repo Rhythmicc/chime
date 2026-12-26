@@ -2034,4 +2034,123 @@ final class EndToEndMatrixLifecycleTests: XCTestCase {
         ChimeNetworkProxy.setProxyURL("")
         XCTAssertEqual(ChimeNetworkProxy.currentProxyURL(), "")
     }
+
+    // E2E-2049 / REG-145
+    func testBridgeBoundArchaicPolyphoneGuardAndCompoundPreservation() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chime-e2e-2049-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let repoDist = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("dist")
+        let hasCoreDict = FileManager.default.fileExists(
+            atPath: repoDist.appendingPathComponent("core.imedict").path
+        )
+        let engine = try XCTUnwrap(
+            dir.path.withCString { dataCStr in
+                if hasCoreDict {
+                    return repoDist.path.withCString { resCStr in
+                        chime_engine_new_with_dirs(dataCStr, resCStr)
+                    }
+                }
+                return chime_engine_new_with_dirs(dataCStr, nil)
+            }
+        )
+        defer { chime_engine_free(engine) }
+
+        let sid = "com.apple.TextEdit".withCString { chime_session_create(engine, $0) }
+        XCTAssertGreaterThan(sid, 0)
+        defer { chime_session_destroy(engine, sid) }
+
+        func typeAndReadCandidates(_ keys: String) throws -> [String] {
+            chime_reset_session(engine, sid)
+            var last: ChimeResponse?
+            for scalar in keys.utf8 {
+                let ptr = try XCTUnwrap(chime_process_key(engine, sid, scalar, 0, false, false, false))
+                defer { chime_string_free(ptr) }
+                last = try JSONDecoder().decode(ChimeResponse.self, from: Data(String(cString: ptr).utf8))
+            }
+            return try XCTUnwrap(last).candidates.map(\.text)
+        }
+
+        let wojiyong = try typeAndReadCandidates("wojiyong")
+        XCTAssertFalse(wojiyong.isEmpty)
+        XCTAssertNotEqual(wojiyong.first, "我给用", "bound archaic reading 给/ji must never hijack wojiyong")
+        XCTAssertFalse(wojiyong.prefix(5).contains("我给用"))
+
+        let wokuailai = try typeAndReadCandidates("wokuailai")
+        XCTAssertFalse(wokuailai.isEmpty)
+        XCTAssertNotEqual(wokuailai.first, "我会来", "bound archaic reading 会/kuai must never hijack wokuailai")
+
+        if hasCoreDict {
+            XCTAssertEqual(wojiyong.first, "我急用")
+            let kuaiji = try typeAndReadCandidates("kuaiji")
+            XCTAssertEqual(kuaiji.first, "会计", "legitimate multi-char compound 会计 must stay #1")
+            let zijizizu = try typeAndReadCandidates("zijizizu")
+            XCTAssertEqual(zijizizu.first, "自给自足", "legitimate idiom 自给自足 must stay #1")
+        }
+    }
+
+    // E2E-2050 / REG-146
+    func testBridgeCandidatePagingKeepsFullSpanAlternativesBeforeRareSingleTail() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chime-e2e-2050-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let repoDist = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("dist")
+        let hasCoreDict = FileManager.default.fileExists(
+            atPath: repoDist.appendingPathComponent("core.imedict").path
+        )
+        let engine = try XCTUnwrap(
+            dir.path.withCString { dataCStr in
+                if hasCoreDict {
+                    return repoDist.path.withCString { resCStr in
+                        chime_engine_new_with_dirs(dataCStr, resCStr)
+                    }
+                }
+                return chime_engine_new_with_dirs(dataCStr, nil)
+            }
+        )
+        defer { chime_engine_free(engine) }
+
+        let sid = "com.apple.TextEdit".withCString { chime_session_create(engine, $0) }
+        XCTAssertGreaterThan(sid, 0)
+        defer { chime_session_destroy(engine, sid) }
+
+        var last: ChimeResponse?
+        for scalar in "jiyong".utf8 {
+            let ptr = try XCTUnwrap(chime_process_key(engine, sid, scalar, 0, false, false, false))
+            defer { chime_string_free(ptr) }
+            last = try JSONDecoder().decode(ChimeResponse.self, from: Data(String(cString: ptr).utf8))
+        }
+        let candidates = try XCTUnwrap(last).candidates
+        XCTAssertFalse(candidates.isEmpty)
+
+        // Ensure full-span 2-char alternatives are interleaved within the first two pages
+        // (slots 0..<18), never buried behind a 40+ single-character tail.
+        let fullSpanIndices = candidates.enumerated()
+            .filter { $0.element.text.count == 2 }
+            .map(\.offset)
+        if fullSpanIndices.count >= 2 {
+            XCTAssertLessThan(
+                fullSpanIndices[1],
+                18,
+                "second full-span candidate must appear within pages 1-2, got index \(fullSpanIndices[1])"
+            )
+        }
+        // Single-char items preceding the second full-span candidate must stay bounded (<= 6).
+        if fullSpanIndices.count >= 2 {
+            let singlesBeforeSecondFull = candidates.prefix(fullSpanIndices[1])
+                .filter { $0.text.count == 1 }
+                .count
+            XCTAssertLessThanOrEqual(
+                singlesBeforeSecondFull,
+                6,
+                "at most 6 common single chars may precede interleaved full-span alternatives"
+            )
+        }
+    }
 }

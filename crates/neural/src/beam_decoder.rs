@@ -2125,37 +2125,9 @@ fn decode_constrained_beam_single(
     empty_out()
 }
 
+#[inline]
 fn is_obvious_traditional_char(c: char) -> bool {
-    matches!(
-        c,
-        '這' | '個'
-            | '來'
-            | '時'
-            | '說'
-            | '為'
-            | '會'
-            | '沒'
-            | '過'
-            | '點'
-            | '長'
-            | '經'
-            | '進'
-            | '開'
-            | '關'
-            | '學'
-            | '機'
-            | '體'
-            | '國'
-            | '發'
-            | '動'
-            | '對'
-            | '當'
-            | '還'
-            | '從'
-            | '與'
-            | '樣'
-            | '們'
-    )
+    chime_phonetics::is_obvious_traditional_char(c)
 }
 
 fn apply_closure_bonus(

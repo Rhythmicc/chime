@@ -824,6 +824,29 @@ impl LatticeDecoder {
                         0.0
                     };
 
+                    // Bound/archaic single-char heteronym guard (e.g. `给/ji`, `会/kuai`, `的/di`,
+                    // `说/shui`): prevents Stage 1 from stitching bogus multi-char strings like
+                    // `wojiyong -> 我给用` or `wokuailai -> 我会来` (which then get hijacked by the
+                    // neural LM's everyday reading probability `wǒ gěi` / `wǒ huì`), while keeping
+                    // ALL multi-char dictionary compounds (`给予`, `供给`, `自给自足`, `会计`,
+                    // `目的`, `游说`, `大夫`, `恐吓`, `埋怨`) at full strength (`seq.len() >= 2`)!
+                    let bound_polyphone_pen = if is_single_char && seq.len() == 1 {
+                        let syl_str = chime_phonetics::canonical_syllable(seq[0]);
+                        if entry.surface.chars().next().is_some_and(|ch| {
+                            chime_phonetics::is_bound_archaic_polyphone_reading(ch, syl_str)
+                        }) {
+                            if start == 0 && cur_end == n {
+                                -2.5
+                            } else {
+                                -6.5
+                            }
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    };
+
                     let tech_bonus = if is_dev_app && entry.is_tech_term {
                         0.45
                     } else {
@@ -893,6 +916,7 @@ impl LatticeDecoder {
                         score: entry.log_prob
                             + acc_cost
                             + single_non_exact_pen
+                            + bound_polyphone_pen
                             + word_len_bonus
                             + tech_bonus
                             + user_bonus,

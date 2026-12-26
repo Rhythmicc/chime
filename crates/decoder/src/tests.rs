@@ -1042,3 +1042,195 @@ fn lattice_decoder_accepts_custom_habit_memory_port_stub() {
          {cands:?}"
     );
 }
+
+#[test]
+fn bound_archaic_polyphone_never_hijacks_multi_syllable_or_oov_single_char_rerank() {
+    #[derive(Debug)]
+    struct BiasedGeiReranker;
+    impl NeuralReranker for BiasedGeiReranker {
+        fn score_batch(&self, _: &str, _: &str, cands: &[Candidate]) -> Vec<f32> {
+            vec![0.0; cands.len()]
+        }
+        fn score_contextual_open_batch(&self, _: &str, _: &str, cands: &[Candidate]) -> Vec<f32> {
+            // Simulate BI-12L assigning `wǒ gěi` everyday probability (+5.0 nats) to `给`.
+            cands
+                .iter()
+                .map(|c| if c.text == "给" { 5.0 } else { 0.0 })
+                .collect()
+        }
+    }
+
+    let mut lex = Lexicon::new();
+    // Exact repro + siblings + multi-char counter-examples.
+    for (surf, py, lp) in [
+        ("我", "wo", -2.4),
+        ("急", "ji", -3.6),
+        ("记", "ji", -3.5),
+        ("几", "ji", -3.4),
+        ("给", "ji", -4.15),
+        ("用", "yong", -3.0),
+        ("急用", "ji yong", -4.2),
+        ("快", "kuai", -3.4),
+        ("会", "kuai", -4.25),
+        ("来", "lai", -3.0),
+        ("睡", "shui", -3.5),
+        ("说", "shui", -4.1),
+        ("了", "le", -2.2),
+        ("给予", "ji yu", -3.4),
+        ("供给", "gong ji", -3.4),
+        ("自给自足", "zi ji zi zu", -2.1),
+        ("会计", "kuai ji", -3.4),
+    ] {
+        lex.insert_pinyin_word(surf, py, lp, false);
+    }
+    // Simulate everyday bigram `我 -> 给` (`wǒ gěi`), `我 -> 会` (`wǒ huì`), `我 -> 说` (`wǒ
+    // shuō`).
+    lex.insert_bigram_boost("我", "给", 2.0);
+    lex.insert_bigram_boost("我", "会", 2.0);
+    lex.insert_bigram_boost("我", "说", 2.0);
+
+    let store = UserStore::new();
+    let decoder = LatticeDecoder::new();
+    let ctx = DecodeContext::default();
+
+    // 1) Exact repro: `wojiyong` must rank `我急用` #1 and never promote `我给用`.
+    let wojiyong = decoder.decode("wojiyong", &lex, &store, &ctx);
+    assert_eq!(wojiyong[0].text, "我急用", "cands={wojiyong:?}");
+    let geiyong_pos = wojiyong.iter().position(|c| c.text == "我给用");
+    assert!(
+        geiyong_pos.is_none_or(|p| p > 0),
+        "`我给用` must never beat `我急用`: {wojiyong:?}"
+    );
+
+    // 2) Sibling polyphone hijacks: `wokuailai` -> `我快来`, `woshuile` -> `我睡了`.
+    let wokuailai = decoder.decode("wokuailai", &lex, &store, &ctx);
+    assert_eq!(wokuailai[0].text, "我快来", "cands={wokuailai:?}");
+    let woshuile = decoder.decode("woshuile", &lex, &store, &ctx);
+    assert_eq!(woshuile[0].text, "我睡了", "cands={woshuile:?}");
+
+    // 3) OOV contextual single-char rerank: even with +5.0 LM bias for `给`, `给` must not outrank
+    //    `急`.
+    let oov_decoder = LatticeDecoder::new().with_reranker(Box::new(BiasedGeiReranker));
+    let ctx_oov = DecodeContext {
+        left_context: "本地能不能先把这 10 款字体安装了，我",
+        ..DecodeContext::default()
+    };
+    let jiyong = oov_decoder.decode("jizong", &lex, &store, &ctx_oov);
+    let pos_ji = jiyong.iter().position(|c| c.text == "急").unwrap();
+    let pos_gei = jiyong.iter().position(|c| c.text == "给");
+    assert!(
+        pos_gei.is_none_or(|g| g > pos_ji),
+        "bound single-char `给` must not outrank `急` under OOV rerank: {jiyong:?}"
+    );
+
+    // 4) Counter-examples: legitimate multi-char compounds stay #1; standalone `ji` keeps `给`
+    //    reachable.
+    for (py, expected) in [
+        ("jiyu", "给予"),
+        ("gongji", "供给"),
+        ("zijizizu", "自给自足"),
+        ("kuaiji", "会计"),
+    ] {
+        let out = decoder.decode(py, &lex, &store, &ctx);
+        assert_eq!(out[0].text, expected, "compound `{py}` regressed: {out:?}");
+    }
+    let single_ji = decoder.decode("ji", &lex, &store, &ctx);
+    let gei_idx = single_ji
+        .iter()
+        .position(|c| c.text == "给")
+        .expect("standalone `ji` must still keep `给` reachable");
+    assert!(
+        gei_idx >= 3,
+        "standalone `ji` must rank everyday `几`/`记`/`急` ahead of `给`: {single_ji:?}"
+    );
+}
+
+#[test]
+fn finalize_interleaves_full_span_overflow_before_rare_single_char_tail() {
+    let mut lex = Lexicon::new();
+    // 20 single-char homophones on leading syllable `ji`.
+    let singles = [
+        "机", "及", "记", "几", "即", "急", "级", "极", "集", "技", "季", "寄", "际", "济", "纪",
+        "继", "既", "寂", "忌", "剂",
+    ];
+    for (i, ch) in singles.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        lex.insert_pinyin_word(*ch, "ji", -2.5 - (i as f32) * 0.1, false);
+    }
+    // 8 distinct 4-char full-span phrases (keep_full = 2 -> #3..#8 go into overflow_full).
+    for (i, phrase) in [
+        "技术架构",
+        "即时加购",
+        "计时加工",
+        "纪实加工",
+        "寄时加购",
+        "极速架构",
+        "级数架构",
+        "集市加购",
+    ]
+    .iter()
+    .enumerate()
+    {
+        #[allow(clippy::cast_precision_loss)]
+        lex.insert_pinyin_word(*phrase, "ji shi jia gou", -2.0 - (i as f32) * 0.15, false);
+    }
+    let store = UserStore::new();
+    let decoder = LatticeDecoder::new();
+    let out = decoder.decode("jishijiagou", &lex, &store, &DecodeContext::default());
+
+    let overflow_pos = out
+        .iter()
+        .position(|c| c.text == "计时加工")
+        .expect("full-span #3 must be present");
+    let rare_single_pos = out
+        .iter()
+        .position(|c| c.text == "剂")
+        .expect("rare single char #20 must remain reachable");
+    assert!(
+        overflow_pos < rare_single_pos && overflow_pos < 12,
+        "full-span #3 (`计时加工` at {overflow_pos}) must land on Page 2 ahead of rare single \
+         char tail (`剂` at {rare_single_pos}): {out:?}"
+    );
+}
+
+#[test]
+fn single_accidental_bound_polyphone_habit_does_not_resurface() {
+    let mut lex = Lexicon::new();
+    lex.insert_pinyin_word("我", "wo", -1.5, false);
+    lex.insert_pinyin_word("给", "ji", -4.0, false);
+    lex.insert_pinyin_word("给", "gei", -2.0, false);
+    lex.insert_pinyin_word("急", "ji", -3.8, false);
+    lex.insert_pinyin_word("用", "yong", -2.2, false);
+    lex.insert_pinyin_word("急用", "ji yong", -4.5, false);
+    lex.insert_pinyin_word("即用", "ji yong", -5.2, false);
+    lex.insert_pinyin_word("既用", "ji yong", -5.5, false);
+    lex.insert_pinyin_word("机用", "ji yong", -5.8, false);
+    lex.insert_pinyin_word("计用", "ji yong", -6.0, false);
+    lex.insert_pinyin_word("集用", "ji yong", -6.1, false);
+    lex.insert_pinyin_word("我给", "wo gei", -3.0, false);
+    lex.insert_pinyin_word("给予", "ji yu", -4.0, false);
+
+    let mut store = UserStore::new();
+    // Simulate a single historical accidental Top-1 commit of `wojiyong -> 我给用`.
+    store.record_commit("wojiyong", "我给用", "com.mitchellh.ghostty", 1_798_314_857);
+    let decoder = LatticeDecoder::new();
+    let ctx = DecodeContext {
+        now_epoch_secs: 1_798_315_000,
+        ..DecodeContext::default()
+    };
+    let out = decoder.decode("wojiyong", &lex, &store, &ctx);
+    assert_eq!(out[0].text, "我急用");
+    assert!(
+        !out.iter().take(5).any(|c| c.text == "我给用"),
+        "single accidental commit of unlexiconed bound polyphone stitch must not resurface into \
+         top 5: {out:?}"
+    );
+
+    // Counter-example: genuine static compound `给予` (`wojiyu -> 我给予`) is preserved.
+    store.record_commit("wojiyu", "我给予", "com.mitchellh.ghostty", 1_798_314_857);
+    let out_compound = decoder.decode("wojiyu", &lex, &store, &ctx);
+    assert!(
+        out_compound.iter().take(3).any(|c| c.text == "我给予"),
+        "valid compound `我给予` must remain eligible: {out_compound:?}"
+    );
+}

@@ -66,6 +66,52 @@ impl StaticLexiconLookup for Lexicon {
     }
 }
 
+/// Returns `true` when a multi-character pure-CJK candidate (`2..=4` chars) is backed by real
+/// static dictionary words rather than an unlexiconed character-by-character stitch
+/// (`中果`, `我急拥`, `输入发`, `握喜欢`).
+///
+/// Used identically by both Stage-1 (`finalize.rs`) and Stage-2 (`route_a.rs`) Top-5 quality
+/// gates so forced beam hallucinations never crowd out prefix words and common single characters.
+pub fn is_lexically_grounded_cjk<L: StaticLexiconLookup + ?Sized>(lexicon: &L, text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    if len < 2 || !chars.iter().all(|c| ('\u{4E00}'..='\u{9FA5}').contains(c)) {
+        return false;
+    }
+    if lexicon.lookup_cjk_static_log_prob(text).is_some() {
+        return true;
+    }
+    if len == 3 {
+        let head2: String = chars[..2].iter().collect();
+        let tail2: String = chars[1..].iter().collect();
+        return lexicon
+            .lookup_cjk_static_log_prob(&head2)
+            .is_some_and(|lp| lp >= -5.60)
+            || lexicon
+                .lookup_cjk_static_log_prob(&tail2)
+                .is_some_and(|lp| lp >= -5.60);
+    }
+    if len == 4 {
+        let head2: String = chars[..2].iter().collect();
+        let tail2: String = chars[2..].iter().collect();
+        let head3: String = chars[..3].iter().collect();
+        let tail3: String = chars[1..].iter().collect();
+        return (lexicon
+            .lookup_cjk_static_log_prob(&head2)
+            .is_some_and(|lp| lp >= -5.80)
+            && lexicon
+                .lookup_cjk_static_log_prob(&tail2)
+                .is_some_and(|lp| lp >= -5.80))
+            || lexicon
+                .lookup_cjk_static_log_prob(&head3)
+                .is_some_and(|lp| lp >= -5.60)
+            || lexicon
+                .lookup_cjk_static_log_prob(&tail3)
+                .is_some_and(|lp| lp >= -5.60);
+    }
+    false
+}
+
 /// Lifecycle-symmetric personal habit memory boundary decoupling decoders, merge policies, and
 /// session commit/undo paths from `SQLite` WAL + `Cedar` trie internals.
 ///

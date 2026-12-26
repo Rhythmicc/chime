@@ -1,5 +1,5 @@
 # Chime macOS / Cross-Layer Regression Matrix (`clade:VP-52`, `clade:VP-54`, `clade:VP-55`, `UMEM-01MA7VK4XNZJZ9AP5DZ6GJHEAV`)
-# Maps REG-001..REG-144 1:1 to Swift XCTest E2E and regression tests verified by `make swift-test` / `make e2e`.
+# Maps REG-001..REG-146 1:1 to Swift XCTest E2E and regression tests verified by `make swift-test` / `make e2e`.
 version: 1
 suite: ChimeIMETests
 entries:
@@ -746,3 +746,13 @@ entries:
     test: EndToEndMatrixLifecycleTests/testNetworkProxyConcurrentReadsAndWritesThreadSafety
     area: network-proxy
     summary: Concurrent 200-iteration read/write stress test confirms ChimeNetworkProxy NSLock thread safety
+  - id: REG-145
+    e2e_id: E2E-2049
+    test: EndToEndMatrixLifecycleTests/testBridgeBoundArchaicPolyphoneGuardAndCompoundPreservation
+    area: phonetics-decoder-polyphone
+    summary: Bound archaic polyphone readings (给/ji, 会/kuai) never hijack multi-syllable queries while compounds (会计, 自给自足) stay intact
+  - id: REG-146
+    e2e_id: E2E-2050
+    test: EndToEndMatrixLifecycleTests/testBridgeCandidatePagingKeepsFullSpanAlternativesBeforeRareSingleTail
+    area: decoder-candidate-paging
+    summary: Alternative full-span candidates interleave within pages 1-2 after at most 6 common single chars instead of burying behind rare Unihan tail
