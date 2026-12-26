@@ -155,7 +155,7 @@
       <div class="container">
         <div class="section-header">
           <p class="eyebrow" data-i18n="bench.eyebrow">零泄露官方评测基准（键盘 22,328 条 + 离线语音全消融矩阵）</p>
-          <h2 data-i18n="bench.title">端到端准确率与内存演进（v0.10.0 → v0.45.2 · Tensa 0.12 零 unsafe 原生 Metal 3.1 + 2,048 项正交 E2E 全链路加固 + 强类型生命周期闭环 + 无冲突 Caps Lock + 统一中文数字 ITN）</h2>
+          <h2 data-i18n="bench.title">端到端准确率与内存演进（v0.10.0 → v0.45.3 · Tensa 0.12 零 unsafe 原生 Metal 3.1 + 黏着多音字防护与 Top-5 黄金漏斗 + 2,050 项正交 E2E 加固 + 统一中文数字 ITN）</h2>
           <p data-i18n="bench.desc">
             键盘侧覆盖 5 套官方测试集（含 <code>test_holdout</code> 1,010 条与 <code>test_holdout_10k</code> 10,000 条严格盲测）；语音侧覆盖 <code>FLEURS</code>、<code>ASCEND</code> 真实人声中英混说、<code>Bilingual-Tech-30</code>（75 实体）、<code>Deliver-75</code> 与 <code>W12-Grad24</code> 毕业套件。
           </p>
@@ -247,9 +247,9 @@
                 <td class="num"><strong>82.07%</strong> (Hit@5 91.25%)</td>
               </tr>
               <tr class="highlight">
-                <td><code>v0.36.0–v0.45.2</code> · <strong>Tensa 0.12 全栈零 MLX / 零 <code>unsafe</code> 原生 Metal 3.1（键盘 + <code>tensa-qwen3</code>/<code>tensa-qwen3-asr</code> + 2,048 项正交 E2E 全链路加固 + OOV 人名原生记忆 + 强类型生命周期闭环 + 双拼模糊音/日期防闪烁 + 无冲突 Caps Lock + 端侧夜间自进化 <code>BI-12L</code> Micro-LoRA + 三阶段正交语音管线 + 统一数字 ITN 引擎 + <code>Rewrite-LoRA v16</code> · 0 C++ 依赖）</strong></td>
+                <td><code>v0.36.0–v0.45.3</code> · <strong>Tensa 0.12 全栈零 MLX / 零 <code>unsafe</code> 原生 Metal 3.1（键盘 + <code>tensa-qwen3</code>/<code>tensa-qwen3-asr</code> + 黏着多音字防护与 Top-5 黄金漏斗 + 2,050 项正交 E2E 全链路加固 + OOV 人名原生记忆 + 强类型生命周期闭环 + 双拼模糊音/日期防闪烁 + 无冲突 Caps Lock + 端侧夜间自进化 <code>BI-12L</code> Micro-LoRA + 三阶段正交语音管线 + 统一数字 ITN 引擎 + <code>Rewrite-LoRA v16</code> · 0 C++ 依赖）</strong></td>
                 <td class="num"><strong>139.6 MB</strong></td>
-                <td class="num"><strong>95.31%</strong> (p50 40.7 ms)</td>
+                <td class="num"><strong>95.55%</strong> (Hit@3 98.81%)</td>
                 <td class="num"><strong>95.35%</strong> (+0.10% vs MLX)</td>
                 <td class="num"><strong>67.5 ms</strong> (-19.4%, p99 -31.2%)</td>
                 <td class="num"><strong>82.07%</strong> (CPU -89.7%)</td>
@@ -262,9 +262,9 @@
           <table class="bench-table">
             <thead>
               <tr>
-                <th>v0.45.2 全栈零 MLX 原生 Metal 3.1 vs MLX 实测对比（Apple M5 Pro 本机）</th>
+                <th>v0.45.3 全栈零 MLX 原生 Metal 3.1 vs MLX 实测对比（Apple M5 Pro 本机）</th>
                 <th class="num">v0.35.0 MLX 基线</th>
-                <th class="num">v0.45.2 全栈零 MLX Metal 3.1</th>
+                <th class="num">v0.45.3 全栈零 MLX Metal 3.1</th>
                 <th class="num">改善幅度</th>
               </tr>
             </thead>
@@ -429,7 +429,7 @@
                 <td class="num"><strong>短句 35 ms 极速 · 长句 &lt;=50% 占空比</strong></td>
               </tr>
               <tr class="highlight">
-                <td><code>v0.43.0–v0.45.2</code> · <strong>Tensa 0.12 <code>tensa-qwen3-asr</code> 零 <code>unsafe</code> 底座 + Typeless 混合双模免提语音 + 异形词规范化 + 第一性原理统一中文数字 ITN 与数字守恒校验</strong></td>
+                <td><code>v0.43.0–v0.45.3</code> · <strong>Tensa 0.12 <code>tensa-qwen3-asr</code> 零 <code>unsafe</code> 底座 + Typeless 混合双模免提语音 + 异形词规范化 + 第一性原理统一中文数字 ITN（含古文无量词守卫 E5）与数字守恒校验</strong></td>
                 <td class="num"><strong>0 额外权重</strong></td>
                 <td class="num"><strong>100 条门禁 100/100</strong></td>
                 <td class="num"><strong>反误伤 0.00% (0/27)</strong></td>
@@ -625,8 +625,24 @@ chime pack install /tmp/chime_private/personal-style.imepack</code></pre>
           <article class="release-card release-card-latest">
             <div class="release-head">
               <div class="release-meta">
-                <span class="release-tag">v0.45.2</span>
+                <span class="release-tag">v0.45.3</span>
                 <span class="release-badge-latest">最新</span>
+                <span class="release-date">2026-12-26</span>
+              </div>
+              <a class="release-link" href="https://github.com/tyrchen/chime/releases/tag/v0.45.3" target="_blank" rel="noopener">GitHub ↗</a>
+            </div>
+            <h3>黏着多音字防护、Top-5 候选质量门槛与黄金漏斗排布、古文无量词数字 ITN 守卫</h3>
+            <ul class="release-list">
+              <li><strong>黏着/书面多音字单字防护（<code>PR #157</code>）</strong>：新增单一真相源 <code>is_bound_archaic_polyphone_reading</code>（覆盖 <code>给/ji</code>、<code>会/kuai</code>、<code>的/di</code>、<code>说/shui</code>、<code>大/dai</code> 等 15 组书面读音），阻断 <code>wojiyong → 我给用</code>、<code>wokuailai → 我会来</code>、<code>woshuile → 我说了</code> 及单次误上屏习惯复活，同时完整保留 <code>给予</code>、<code>供给</code>、<code>自给自足</code>、<code>会计</code>、<code>埋怨</code> 等合法复合词。</li>
+              <li><strong>Top-5 质量门槛与黄金漏斗（<code>PR #157</code>）</strong>：Stage 1 与 Stage 2 统一引入词典成词判定（<code>is_lexically_grounded_cjk</code>）与概率分差门槛、简体模式过滤冗余繁体、规范前缀对齐音节边界并设高频门槛——无合适整词时首页立刻呈现高频前缀词与首音节常用单字，次优合理全拼备选穿插在第 2 页生僻单字之前；<code>dev_suite.tsv</code>（1,258 条）Acc@1 提升至 <strong>95.55%</strong>（<code>+0.24 pp</code>）。</li>
+              <li><strong>语音古文/熟语无量词数字 ITN 守卫（<code>PR #157</code>）</strong>：在 <code>numeric_itn</code> 新增 E5 规则，保护「八百标兵奔北坡」「八百壮士」「五百罗汉」「三千越甲」「三十而立」「三百回合」「十万大军」保持自然汉字，同时保留 <code>八百个标兵 → 800个标兵</code>、<code>一千元 → 1000元</code>、<code>满三百减五十 → 满300减50</code> 等现代定量阿拉伯数字转换。</li>
+            </ul>
+          </article>
+
+          <article class="release-card">
+            <div class="release-head">
+              <div class="release-meta">
+                <span class="release-tag">v0.45.2</span>
                 <span class="release-date">2026-12-26</span>
               </div>
               <a class="release-link" href="https://github.com/tyrchen/chime/releases/tag/v0.45.2" target="_blank" rel="noopener">GitHub ↗</a>
