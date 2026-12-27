@@ -347,8 +347,18 @@ fn is_phonetically_plausible_ascii_edit(old_compact: &str, new_compact: &str) ->
     if skel_dist == 1 {
         if min_alpha_len <= 5 {
             // Short tokens (`crete` vs `crates`: char_dist=2 OK; `crete` vs `cargo`: char_dist=4
-            // NO; `rapel` vs `repo`: char_dist=2 OK; `jmli` vs `gemini`: skel `jml` vs `jmn` OK).
-            return char_dist <= 3
+            // NO; `rapel` vs `repo`: char_dist=2 OK; `jmli` vs `gemini`: skel `jml` vs `jmn`,
+            // len 4 vs 6 vowel-compressed ASR draft with char_dist=4 OK).
+            let max_char_dist = if old_skel.len() >= 3
+                && new_skel.len() >= 3
+                && old_alpha.len().max(new_alpha.len()) >= 6
+                && old_alpha.len() != new_alpha.len()
+            {
+                4
+            } else {
+                3
+            };
+            return char_dist <= max_char_dist
                 && (old_skel.len() >= 3 || char_dist <= 2)
                 && !(old_alpha.len() == 5 && new_alpha.len() == 5 && char_dist >= 4);
         }

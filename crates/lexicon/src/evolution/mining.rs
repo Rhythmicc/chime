@@ -542,6 +542,15 @@ pub fn is_safe_confusion_pair(slip_raw: &str, canonical: &str) -> bool {
     if STOP_SLIPS.contains(&slip_norm.as_str()) {
         return false;
     }
+    // Reject truncated 2-letter lowercase ASCII fragments (`fly -> fl`), matching
+    // `migrate_pingpong_overrides_once` while preserving 2-letter uppercase acronyms (`AI`/`UI`).
+    if canon.len() <= 2
+        && canon.bytes().all(|b| b.is_ascii_lowercase())
+        && slip_norm.len() >= 3
+        && slip_norm.bytes().all(|b| b.is_ascii_lowercase())
+    {
+        return false;
+    }
     // Reject pure digits / punctuation.
     if !slip_norm
         .chars()

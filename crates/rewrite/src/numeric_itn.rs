@@ -222,7 +222,12 @@ fn scan_zh_int_end(chars: &[char], start: usize) -> usize {
                 if let Some(prev_u) = last_sub_wan_unit
                     && u >= prev_u
                 {
-                    if u >= 100 && prev_was_nonzero_digit && end > start {
+                    let is_qian_si_prefix = ch == '千'
+                        && matches!(
+                            chars.get(end + 1).copied(),
+                            Some('赫' | '米' | '克' | '瓦' | '伏' | '字' | '兆' | '卡' | '帕')
+                        );
+                    if !is_qian_si_prefix && u >= 100 && prev_was_nonzero_digit && end > start {
                         end -= 1;
                     }
                     break;
@@ -534,7 +539,7 @@ fn has_decimal_suffix(chars: &[char], pos: usize) -> bool {
         "华氏度",
         "伏",
         "瓦",
-        "安",
+        "安培",
         "赫兹",
         "像素",
         "英寸",
@@ -637,9 +642,15 @@ fn reduce_dotted_versions_and_decimals(input: &str) -> String {
             && chars.get(cursor) == Some(&'点')
         {
             let mut segments = vec![first_seg];
+            let mut second_has_zh_unit = false;
             while chars.get(cursor) == Some(&'点') {
-                if let Some((next_seg, next_end)) = parse_dotted_segment(&chars, cursor + 1, false)
-                {
+                let seg_start = cursor + 1;
+                if let Some((next_seg, next_end)) = parse_dotted_segment(&chars, seg_start, false) {
+                    if segments.len() == 1 {
+                        second_has_zh_unit = chars[seg_start..next_end]
+                            .iter()
+                            .any(|&c| matches!(c, '十' | '百'));
+                    }
                     segments.push(next_seg);
                     cursor = next_end;
                 } else {
@@ -651,7 +662,8 @@ fn reduce_dotted_versions_and_decimals(input: &str) -> String {
                 let is_multi_dot = segments.len() >= 3;
                 let has_explicit_unit = has_decimal_suffix(&chars, cursor);
                 let is_time = !is_multi_dot
-                    && (has_time_suffix(&chars, cursor)
+                    && (second_has_zh_unit
+                        || has_time_suffix(&chars, cursor)
                         || (has_time_prefix(&chars, i) && !has_explicit_unit));
                 let single_dot_positive = segments[0] == "0"
                     || segments[1].len() >= 3

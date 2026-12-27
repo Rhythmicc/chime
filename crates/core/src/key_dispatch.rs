@@ -398,7 +398,20 @@ impl ChimeEngine {
             .find(|(i, c)| {
                 *i != global_index
                     && c.text != chosen.text
+                    && c.consumed_bytes == chosen.consumed_bytes
                     && !matches!(c.kind, MatchKind::Completion | MatchKind::Emoji)
+            })
+            .or_else(|| {
+                self.sessions[idx]
+                    .composing
+                    .all_candidates
+                    .iter()
+                    .enumerate()
+                    .find(|(i, c)| {
+                        *i != global_index
+                            && c.text != chosen.text
+                            && !matches!(c.kind, MatchKind::Completion | MatchKind::Emoji)
+                    })
             })
             .map(|(_, c)| c.text.clone());
 

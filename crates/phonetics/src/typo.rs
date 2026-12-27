@@ -258,7 +258,7 @@ pub fn generate_typo_variants(token: &str) -> SmallVec<[(SyllableId, TypoEdit); 
             continue;
         }
         let is_common_nasal_or_final_swap = matches!(
-            (buf[i + 1], buf[i]),
+            (buf[i], buf[i + 1]),
             (b'g', b'n') | (b'n', b'a') | (b'o', b'i')
         );
         let swap_cost = if is_common_nasal_or_final_swap {

@@ -756,3 +756,643 @@ entries:
     test: EndToEndMatrixLifecycleTests/testBridgeCandidatePagingKeepsFullSpanAlternativesBeforeRareSingleTail
     area: decoder-candidate-paging
     summary: Alternative full-span candidates interleave within pages 1-2 after at most 6 common single chars instead of burying behind rare Unihan tail
+  - id: REG-147
+    e2e_id: E2E-3971
+    test: EndToEndFlightLifecycleTests/testFlightBoundPolyphoneWojiyongAndKuaijiZijizizuViaFFI
+    area: phonetics-decoder-polyphone
+    summary: Bound archaic polyphone readings never hijack wojiyong while compounds kuaiji and zijizizu stay #1 over CChimeFFI
+  - id: REG-148
+    e2e_id: E2E-3972
+    test: EndToEndFlightLifecycleTests/testFlightThreeCharSinglePlusWordBaxingnengViaFFI
+    area: decoder-morpheme
+    summary: Three-character single+word query baxingneng resolves to 把性能 #1 over CChimeFFI
+  - id: REG-149
+    e2e_id: E2E-3973
+    test: EndToEndFlightLifecycleTests/testFlightDenseCandidatePagingInterleavesFullSpanWithinPagesOneToTwo
+    area: decoder-candidate-paging
+    summary: Dense candidate paging interleaves full-span alternatives within pages 1-2 after at most 6 singles
+  - id: REG-150
+    e2e_id: E2E-3974
+    test: EndToEndFlightLifecycleTests/testFlightHorizontalBarToFiveByFiveGridToggleAndCollapse
+    area: candidate-grid
+    summary: Horizontal candidate bar toggles cleanly into 5x5 grid and collapses back via CChimeFFI
+  - id: REG-151
+    e2e_id: E2E-3975
+    test: EndToEndFlightLifecycleTests/testFlightSimplifiedModeFiltersTraditionalLeakViaFFI
+    area: variant-filter
+    summary: Simplified mode filters Traditional variant leaks out of Top-5 over CChimeFFI
+  - id: REG-152
+    e2e_id: E2E-3976
+    test: EndToEndFlightLifecycleTests/testFlightVoicePolishPureArithmeticPreservesChinesePunctuationViaFFI
+    area: voice-itn
+    summary: Pure arithmetic expressions preserve Chinese commas, semicolons, and periods across voice polish FFI
+  - id: REG-153
+    e2e_id: E2E-3977
+    test: EndToEndFlightLifecycleTests/testFlightVoicePolishE5ClassicalAndModernNumericPairsViaFFI
+    area: voice-itn
+    summary: E5 classical phrases stay Hanzi while modern measurements and English punctuation convert cleanly over FFI
+  - id: REG-154
+    e2e_id: E2E-3978
+    test: EndToEndFlightLifecycleTests/testFlightVoicePolishBilingualTechIdentifiersAndFillersViaFFI
+    area: voice-itn
+    summary: Bilingual technical identifiers stay intact and hesitation fillers trim cleanly over voice polish FFI
+  - id: REG-155
+    e2e_id: E2E-3979
+    test: EndToEndFlightLifecycleTests/testFlightModifierToggleShiftPlusLetterNeverFlipsLanguage
+    area: modifier-chords
+    summary: Shift held while typing a letter never triggers language toggle and recovers on next clean tap
+  - id: REG-156
+    e2e_id: E2E-3980
+    test: EndToEndFlightLifecycleTests/testFlightCapsLockHardwareBounceDedupAndRealLatchRecovery
+    area: modifier-caps-lock
+    summary: CapsLock IPC bounce deduplication, Shift+Caps real latch, and bare Caps release recovery
+  - id: REG-157
+    e2e_id: E2E-3981
+    test: EndToEndFlightLifecycleTests/testFlightVoiceTriggerPolicyHybridTapBoundaryAndActivityDisarm
+    area: voice-trigger
+    summary: VoiceTriggerPolicy hybrid 0.32s tap-vs-hold boundary and key-activity arming disarm guard
+  - id: REG-158
+    e2e_id: E2E-3982
+    test: EndToEndFlightLifecycleTests/testFlightVoiceHotkeySpecRecoversStrippedIMKDeviceBitsAcrossSixHotkeys
+    area: voice-trigger
+    summary: VoiceHotkeySpec recovers stripped IMK NX device bits via hardware flags across all 6 hotkeys
+  - id: REG-159
+    e2e_id: E2E-3983
+    test: EndToEndFlightLifecycleTests/testFlightMultiHostControllerSlotStoreAcrossSevenDesktopApps
+    area: lifecycle-slot-store
+    summary: ChimeControllerSlotStore tracks and tears down 7 desktop host controllers without session leaks
+  - id: REG-160
+    e2e_id: E2E-3984
+    test: EndToEndFlightLifecycleTests/testFlightMinimalSuffixEditOnCJKEmojiAndArithmeticStrings
+    area: voice-commit-diff
+    summary: minimalSuffixEdit reconstructs CJK, ZWJ emoji, and pure-arithmetic strings exactly in UTF-16
+  - id: REG-161
+    e2e_id: E2E-3985
+    test: EndToEndFlightLifecycleTests/testFlightChunkTextForIMKPreservesArithmeticEmojiAndLongProse
+    area: voice-commit-diff
+    summary: chunkTextForIMK losslessly chunks arithmetic, ZWJ emoji, and bilingual prose across maxChars bounds
+  - id: REG-162
+    e2e_id: E2E-3986
+    test: EndToEndFlightLifecycleTests/testFlightDiagnosticsTracksSevenHostBundlesAndSanitizedExceptions
+    area: diagnostics-privacy
+    summary: ChimeDiagnostics tracks 7 host bundles and logs sanitized IMK exceptions safely
+  - id: REG-163
+    e2e_id: E2E-3987
+    test: EndToEndFlightLifecycleTests/testFlightEditableVoiceTargetPolicyAcrossAllSevenFlightHosts
+    area: voice-target-policy
+    summary: Editable voice target policy allows foreground dictation across all 7 desktop flight hosts
+  - id: REG-164
+    e2e_id: E2E-3988
+    test: EndToEndFlightLifecycleTests/testFlightSurroundingSyncPreservesStubTerminalContextAndClearsRealNotesStart
+    area: surrounding-context
+    summary: Surrounding sync preserves rolling context on stub terminals and clears at start of real documents
+  - id: REG-165
+    e2e_id: E2E-3989
+    test: EndToEndFlightLifecycleTests/testFlightSurroundingRangeStaleUnderReportedLengthDoesNotEraseLeft
+    area: imk-safety
+    summary: Under-reported document length contradicts caret offset and preserves bounded left range
+  - id: REG-166
+    e2e_id: E2E-3990
+    test: EndToEndFlightLifecycleTests/testFlightClientMarkUpdateBuildsTSMAttributedStringForCJKPreedit
+    area: imk-marked-text
+    summary: ClientMarkUpdate builds TSM underlined NSAttributedString for active CJK preedit and clears cleanly
+  - id: REG-167
+    e2e_id: E2E-3991
+    test: EndToEndFlightLifecycleTests/testFlightClientKeyInputQwertyFallbackForSandboxedNotesAndAxon
+    area: keyboard-sandbox
+    summary: ChimeKeyInput QWERTY fallback recovers ASCII letters when sandboxed hosts deliver empty characters
+  - id: REG-168
+    e2e_id: E2E-3992
+    test: EndToEndFlightLifecycleTests/testFlightInputSourceRegistrarMacOS15DedupAndActiveRestore
+    area: macos15-registration
+    summary: InputSourceRegistrar deduplicates legacy HIToolbox entries idempotently on disk
+  - id: REG-169
+    e2e_id: E2E-3993
+    test: EndToEndFlightLifecycleTests/testFlightNetworkProxySchemesAndURLSessionApplication
+    area: network-proxy
+    summary: NetworkProxy parses http/https/socks5/bare host:port and populates URLSessionConfiguration
+  - id: REG-170
+    e2e_id: E2E-3994
+    test: EndToEndFlightLifecycleTests/testFlightCandidateAppearanceConcentricCornerGeometryAcrossFonts
+    area: appearance-geometry
+    summary: CandidateAppearance enforces concentric panel >= cell >= badge >= 0 corner radii across font sizes
+  - id: REG-171
+    e2e_id: E2E-3995
+    test: EndToEndFlightLifecycleTests/testFlightCandidateThemePaletteAllSevenThemesResolveDynamicColors
+    area: appearance-geometry
+    summary: All 7 CandidateThemePalette entries resolve dynamic colors and non-empty labels
+  - id: REG-172
+    e2e_id: E2E-3996
+    test: EndToEndFlightLifecycleTests/testFlightMenuIconRendererAllGlyphStylesProduceTemplateImages
+    area: menu-bar-badge
+    summary: MenuIconRenderer produces 16x16 template badge images across custom CJK/ASCII glyphs
+  - id: REG-173
+    e2e_id: E2E-3997
+    test: EndToEndFlightLifecycleTests/testFlightVoiceAudioResamplerExactOutputLengthAcrossHardwareRates
+    area: voice-audio
+    summary: VoiceAudioResampler converts 8kHz-96kHz PCM to 16kHz within +/-2 samples of exact ratio
+  - id: REG-174
+    e2e_id: E2E-3998
+    test: EndToEndFlightLifecycleTests/testFlightHardwareCapsLockDelayOverrideParser
+    area: modifier-caps-lock
+    summary: Hardware CapsLock delay override parser accepts 0-200ms and rejects negative/overflow/garbage strings
+  - id: REG-175
+    e2e_id: E2E-3999
+    test: EndToEndFlightLifecycleTests/testFlightInputSourceActivationPolicyResetToChineseOnlyAfterLeavingChime
+    area: input-source-policy
+    summary: InputSourceActivationPolicy resets to Chinese only after returning from another TIS input source
+  - id: REG-176
+    e2e_id: E2E-4000
+    test: EndToEndFlightLifecycleTests/testFlightVoiceConfigEffectiveIdleTimeoutClamping
+    area: voice-config
+    summary: ChimeVoiceConfigDTO effectiveIdleTimeoutSecs honors 0 resident mode and clamps positive intervals
+  - id: REG-177
+    e2e_id: E2E-4001
+    test: EndToEndFlightLifecycleTests/testFlightCoreDictProductionOraclesIfPresentViaFFI
+    area: phonetics-decoder-polyphone
+    summary: Production core.imedict FFI oracle verifies wojiyong and baxingneng Top-1 accuracy
+  - id: REG-178
+    e2e_id: E2E-4002
+    test: EndToEndFlightLifecycleTests/testFlightPanelBackdropMainActorAttachAndWindowSizing
+    area: appearance-geometry
+    summary: PanelBackdrop attaches content host, computes window size, and applies chrome colors on MainActor
+  - id: REG-179
+    e2e_id: E2E-4003
+    test: EndToEndFlightLifecycleTests/testSeamKeyInputToFFIToResponseToClientMarkUpdatePipeline
+    area: ffi-bridge
+    summary: End-to-end seam from ChimeKeyInput through CChimeFFI to ChimeResponse and ClientMarkUpdate
+  - id: REG-180
+    e2e_id: E2E-4004
+    test: EndToEndFlightLifecycleTests/testSeamEscapeInterruptProducesClientMarkClearAndResetsPageIndex
+    area: imk-marked-text
+    summary: Escape interrupt clears FFI preedit, resets page_index to 0, and emits ClientMarkUpdate.clear
+  - id: REG-181
+    e2e_id: E2E-4005
+    test: EndToEndFlightLifecycleTests/testSeamBackspaceShrinksUTF16PreeditLengthMonotonicallyToZero
+    area: imk-marked-text
+    summary: Repeated Backspace shrinks UTF-16 preedit length strictly monotonically down to zero
+  - id: REG-182
+    e2e_id: E2E-4006
+    test: EndToEndFlightLifecycleTests/testSeamConfigDTORoundtripThroughFFISetAndGetConfigJson
+    area: ffi-contract
+    summary: ChimeConfigDTO encodes and decodes losslessly through chime_set_config_json and chime_get_config_json
+  - id: REG-183
+    e2e_id: E2E-4007
+    test: EndToEndFlightLifecycleTests/testSeamConfigDTOToCandidateAppearanceToCornerStyleParity
+    area: appearance-geometry
+    summary: ChimeConfigDTO maps cleanly to CandidateAppearance, CornerStyle, and CALayer continuous cornerCurve
+  - id: REG-184
+    e2e_id: E2E-4008
+    test: EndToEndFlightLifecycleTests/testSeamSlotStoreClientSwapResetsTransientAndSyncsFFIContext
+    area: lifecycle-slot-store
+    summary: SlotStore client swap resets transient inline-English and surrounding-sync flags while keeping FFI session
+  - id: REG-185
+    e2e_id: E2E-4009
+    test: EndToEndFlightLifecycleTests/testSeamMouseClickInvalidationTriggersFFISyncClearOnlyWhenDirty
+    area: lifecycle-slot-store
+    summary: Mouse click invalidation triggers FFI context clear only when uninvalidated local emissions exist
+  - id: REG-186
+    e2e_id: E2E-4010
+    test: EndToEndFlightLifecycleTests/testSeamPersonalConfusionDTOAndEvolutionStatusDTOParityOverFFI
+    area: ffi-contract
+    summary: Personal confusion upsert over CChimeFFI decodes identically into ChimeEvolutionStatusDTO
+  - id: REG-187
+    e2e_id: E2E-4011
+    test: EndToEndFlightLifecycleTests/testSeamNightlyEvolutionReportDTODecodeParityOverFFI
+    area: ffi-contract
+    summary: Nightly evolution JSON from CChimeFFI decodes cleanly into ChimeDailyEvolutionReportDTO
+  - id: REG-188
+    e2e_id: E2E-4012
+    test: EndToEndFlightLifecycleTests/testSeamVoiceSnapshotDTODecodeAndResamplerPushPCM
+    area: voice-audio
+    summary: Resampled 16kHz PCM pushes into chime_voice_push_pcm and decodes cleanly into VoiceSnapshotDTO
+  - id: REG-189
+    e2e_id: E2E-4013
+    test: EndToEndFlightLifecycleTests/testSeamUserSyncExportImportRoundtripBetweenTwoEngines
+    area: sync-and-import
+    summary: UserSync JSON exported from engine 1 imports cleanly into engine 2 and reloads habits via FFI
+  - id: REG-190
+    e2e_id: E2E-4014
+    test: EndToEndFlightLifecycleTests/testSeamVoiceModelPackInstallAndSha256Integrity
+    area: voice-pack-storage
+    summary: VoiceModelPack install check, directory byte size, and deterministic SHA-256 hex seam
+  - id: REG-191
+    e2e_id: E2E-4015
+    test: EndToEndFlightLifecycleTests/testSeamVoicePolishIdempotenceAcrossSwiftFFIBridge
+    area: voice-itn
+    summary: chime_voice_polish_text is strictly idempotent across arithmetic, classical, and bilingual sentences
+  - id: REG-192
+    e2e_id: E2E-4016
+    test: EndToEndFlightLifecycleTests/testSeamSelectCandidateGlobalMatchesCandidatesSliceAcrossAllSlots
+    area: ffi-bridge
+    summary: chime_select_candidate_global commits the exact candidate reported by chime_candidates_slice at each offset
+  - id: REG-193
+    e2e_id: E2E-4017
+    test: EndToEndFlightLifecycleTests/testSeamLiveContextIngestFeedsVoiceBiasPromptAndClearsCleanly
+    area: ffi-bridge
+    summary: Live context ingestion feeds chime_voice_bias_prompt and chime_clear_live_context removes it cleanly
+  - id: REG-194
+    e2e_id: E2E-4018
+    test: EndToEndFlightLifecycleTests/testSeamEditPreeditRawUpdatesGenerationAndCandidatesAtomically
+    area: ffi-bridge
+    summary: chime_edit_preedit_raw advances generation_id and refreshes candidates atomically
+  - id: REG-195
+    e2e_id: E2E-4019
+    test: EndToEndFlightLifecycleTests/testSeamInlineEnglishToggleSyncsAcrossTwoSessionsOnSameEngine
+    area: ffi-bridge
+    summary: Engine-global inline English toggle propagates consistently across concurrent FFI sessions
+  - id: REG-196
+    e2e_id: E2E-4020
+    test: EndToEndFlightLifecycleTests/testSeamValidNextPinyinKeysBitmaskMatchesActivePreedit
+    area: ffi-bridge
+    summary: chime_engine_valid_next_pinyin_keys returns 0 when idle and accurate 26-bit continuation mask while composing
+  - id: REG-197
+    e2e_id: E2E-4021
+    test: EndToEndFlightLifecycleTests/testSeamVoiceCommitAndCorrectionRecordIntoEngineWithoutError
+    area: ffi-bridge
+    summary: Voice commit, correction, and debug event telemetry record into engine cleanly alongside runtime counters
+  - id: REG-198
+    e2e_id: E2E-4022
+    test: EndToEndFlightLifecycleTests/testSeamDiagnosticsFeedbackURLPreservesSummaryAndEncodesQuery
+    area: diagnostics-privacy
+    summary: Diagnostics GitHub feedback URL builds valid encoded query pointing to tyrchen/chime issues
+  - id: REG-199
+    e2e_id: E2E-4023
+    test: EndToEndFlightLifecycleTests/testSeamCommitCompositionClearsPreeditAndMatchesClientMarkClear
+    area: imk-marked-text
+    summary: chime_commit_composition clears preedit and pairs with ClientMarkUpdate.clear
+  - id: REG-200
+    e2e_id: E2E-4024
+    test: EndToEndFlightLifecycleTests/testSeamPunctuationAndPanguTogglesPersistInConfigDTO
+    area: ffi-contract
+    summary: Punctuation and Pangu toggles over FFI persist directly into decoded ChimeConfigDTO
+  - id: REG-201
+    e2e_id: E2E-4025
+    test: EndToEndFlightLifecycleTests/testSeamVoiceResamplerLinearityAndDCPreservation
+    area: voice-audio
+    summary: VoiceAudioResampler preserves superposition linearity and DC amplitude at 48kHz to 16kHz
+  - id: REG-202
+    e2e_id: E2E-4026
+    test: EndToEndFlightLifecycleTests/testSeamMinimalSuffixEditIdentityAndPureAppendInvariants
+    area: voice-commit-diff
+    summary: minimalSuffixEdit satisfies zero-drop identity and pure-append algebraic invariants
+  - id: REG-203
+    e2e_id: E2E-4027
+    test: EndToEndFlightLifecycleTests/testSeamVoiceTriggerModeResolveMatchesConfigStrings
+    area: voice-trigger
+    summary: VoiceTriggerMode.resolve maps config aliases deterministically and defaults unknown values to hold
+  - id: REG-204
+    e2e_id: E2E-4028
+    test: EndToEndFlightLifecycleTests/testSeamVoiceModelPackFormatByteCountUnitsMonotonic
+    area: voice-pack-storage
+    summary: VoiceModelPack.formatByteCount formats MB and GB units accurately
+  - id: REG-205
+    e2e_id: E2E-4029
+    test: EndToEndFlightLifecycleTests/testSeamKeyInputCommandShortcutBypassesSurroundingContextIPC
+    area: keyboard-sandbox
+    summary: Command-modified keyDown events mark isCommandShortcut and bypass surrounding-context IPC
+  - id: REG-206
+    e2e_id: E2E-4030
+    test: EndToEndFlightLifecycleTests/testSeamKeyInputControlPeriodDetectedCleanly
+    area: keyboard-sandbox
+    summary: Control+Period keyDown event sets isControlPeriod accurately for punctuation toggle
+  - id: REG-207
+    e2e_id: E2E-4031
+    test: EndToEndFlightLifecycleTests/testSeamSelectionIntentFFIExplicitRewriteAndEmptySelectionContracts
+    area: ffi-bridge
+    summary: Selection intent C-ABI enforces explicit rewrite override, empty selection guard, and Zh imperative routing
+  - id: REG-208
+    e2e_id: E2E-4032
+    test: EndToEndFlightLifecycleTests/testSeamDemoteCandidateGlobalAndReloadHabitsConsistency
+    area: ffi-bridge
+    summary: chime_demote_candidate_global and chime_reload_user_habits preserve consistent session state
+  - id: REG-209
+    e2e_id: E2E-4033
+    test: EndToEndFlightLifecycleTests/testSeamFuzzyDTODefaultsMatchFFIInitialConfig
+    area: ffi-contract
+    summary: Initial FFI config fuzzy pinyin flags match ChimeFuzzyDTO defaults
+  - id: REG-210
+    e2e_id: E2E-4034
+    test: EndToEndFlightLifecycleTests/testSeamVoiceAttachEngineAndShutdownWorkerSafeWithoutMetalWeights
+    area: ffi-bridge
+    summary: Voice engine attach and worker shutdown complete safely when no resident Metal weights are mounted
+  - id: REG-211
+    e2e_id: E2E-4035
+    test: EndToEndFlightLifecycleTests/testLongitudinal120EventMultiHostTypingPagingInterruptClosure
+    area: lifecycle-closure
+    summary: 120-event multi-host typing, grid toggle, Escape, Return, commit, and teardown preserves full lifecycle closure
+  - id: REG-212
+    e2e_id: E2E-4036
+    test: EndToEndFlightLifecycleTests/testLongitudinal100EventAlternatingStubVsRealSurroundingSync
+    area: surrounding-context
+    summary: 100-event alternating stub-client and real-client surrounding sync maintains zero context bleed
+  - id: REG-213
+    e2e_id: E2E-4037
+    test: EndToEndFlightLifecycleTests/testLongitudinal100TurnSQLitePersistenceAcrossFiveEngineRestarts
+    area: persistence-closure
+    summary: 100 typing turns across 5 FFI engine restarts preserve dictionary and SQLite state cleanly
+  - id: REG-214
+    e2e_id: E2E-4038
+    test: EndToEndFlightLifecycleTests/testLongitudinal100EventModifierAndCapsLockInterleavedFuzz
+    area: modifier-chords
+    summary: 100-event interleaved modifier and CapsLock fuzz yields exact expected toggle counts
+  - id: REG-215
+    e2e_id: E2E-4039
+    test: EndToEndFlightLifecycleTests/testLongitudinal120StepVoiceTriggerPolicyStateMachineCycles
+    area: voice-trigger
+    summary: 120-step VoiceTriggerPolicy cycle across hold/hybrid/toggle preserves arming, chord, and re-arm invariants
+  - id: REG-216
+    e2e_id: E2E-4040
+    test: EndToEndFlightLifecycleTests/testLongitudinal60TurnVoicePolishArithmeticAndClassicalStreamViaFFI
+    area: voice-itn
+    summary: 60-turn voice polish stream over FFI preserves arithmetic punctuation and E5 classical phrases without drift
+  - id: REG-217
+    e2e_id: E2E-4041
+    test: EndToEndFlightLifecycleTests/testLongitudinal60TurnSlotStoreReactivationAndClientSwapNoSessionLeak
+    area: lifecycle-slot-store
+    summary: 60-turn slot reactivation and client swap churn reuses single FFI session with zero session leaks
+  - id: REG-218
+    e2e_id: E2E-4042
+    test: EndToEndFlightLifecycleTests/testLongitudinal60TurnHomophonePingPongNeutralityViaFFIRestart
+    area: anti-poisoning
+    summary: 40 alternating homophone selections across FFI engine restart retain both homophones without poisoning
+  - id: REG-219
+    e2e_id: E2E-4043
+    test: EndToEndFlightLifecycleTests/testLongitudinal60TurnMinimalSuffixEditProgressiveDictation
+    area: voice-commit-diff
+    summary: 60-turn progressive dictation suffix edits with CJK, arithmetic, and ZWJ emoji reconstruct exact text
+  - id: REG-220
+    e2e_id: E2E-4044
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnPersonalConfusionAndRollbackResetClosure
+    area: evolution-lifecycle
+    summary: 50-turn personal confusion upsert/toggle/delete, evolution run, and reset leave zero ghost entries
+  - id: REG-221
+    e2e_id: E2E-4045
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnVoiceModelPackInstallAndCleanupCycles
+    area: voice-pack-storage
+    summary: 10 sequential VoiceModelPack install and removeAll cycles leave zero residual files
+  - id: REG-222
+    e2e_id: E2E-4046
+    test: EndToEndFlightLifecycleTests/testLongitudinal60TurnInputSourcePolicyTisSwitches
+    area: input-source-policy
+    summary: 60-step TIS switch cadence produces exact 20 reset-to-Chinese events with zero false resets
+  - id: REG-223
+    e2e_id: E2E-4047
+    test: EndToEndFlightLifecycleTests/testLongitudinal60TurnConfigDTOSchemeAndPageSizeChurn
+    area: ffi-contract
+    summary: 60-turn scheme and page_size config mutations roundtrip cleanly across CChimeFFI
+  - id: REG-224
+    e2e_id: E2E-4048
+    test: EndToEndFlightLifecycleTests/testLongitudinal60TurnVoiceHandlePCMAndCancelCycles
+    area: voice-audio
+    summary: 60-turn voice PCM push, cancel, stop, and end cycles always return VoiceSnapshot to idle
+  - id: REG-225
+    e2e_id: E2E-4049
+    test: EndToEndFlightLifecycleTests/testLongitudinal60TurnGridToggleAndPagingResetOnEveryCommit
+    area: candidate-grid
+    summary: 60-turn grid expand and global candidate select cycles reset grid_expanded and preedit on every commit
+  - id: REG-226
+    e2e_id: E2E-4050
+    test: EndToEndFlightLifecycleTests/testLongitudinal60TurnClientMarkUpdateStateMachineTransitions
+    area: imk-marked-text
+    summary: 60-turn ClientMarkUpdate transition sequence preserves set/none/clear contract with zero stale mark
+  - id: REG-227
+    e2e_id: E2E-4051
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnBoundPolyphoneAntiResurrectionViaFFI
+    area: phonetics-decoder-polyphone
+    summary: 50 repeated compound commits of 自给自足 and 会计 never resurrect archaic 给/ji on wojiyong
+  - id: REG-228
+    e2e_id: E2E-4052
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnLiveContextBusChurnWithZeroLeak
+    area: ffi-bridge
+    summary: 50-turn live context ingest and clear cycles keep voice bias prompt fresh with zero residue
+  - id: REG-229
+    e2e_id: E2E-4053
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnMemoryWarningInterleavedWithFFIDecoding
+    area: lifecycle-closure
+    summary: 50-turn decoding interleaved with memory warnings maintains Top-1 accuracy without crash
+  - id: REG-230
+    e2e_id: E2E-4054
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnNetworkProxyUpdateAndClearCycles
+    area: network-proxy
+    summary: 50-turn proxy URL update and clear cycles preserve exact active configuration
+  - id: REG-231
+    e2e_id: E2E-4055
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnInputSourceRegistrarRepeatedDedupIdempotence
+    area: macos15-registration
+    summary: Repeated HIToolbox deduplication passes after initial cleanup remain strictly idempotent no-ops
+  - id: REG-232
+    e2e_id: E2E-4056
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnVoiceResamplerStreamingChunkStability
+    area: voice-audio
+    summary: 50-chunk multi-rate streaming resampling produces finite non-empty 16kHz buffers
+  - id: REG-233
+    e2e_id: E2E-4057
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnMenuIconRendererAllThemesAndCustomGlyphs
+    area: menu-bar-badge
+    summary: 50-turn menu badge rendering across CJK/ASCII glyphs yields uniform 16x16 template images
+  - id: REG-234
+    e2e_id: E2E-4058
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnSurroundingRangeCursorWalkThroughDocument
+    area: imk-safety
+    summary: 50-position cursor walk across a 200-char document keeps left/right ranges strictly within bounds
+  - id: REG-235
+    e2e_id: E2E-4059
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnTwoDeviceUserSyncConvergenceViaFFI
+    area: sync-and-import
+    summary: Multi-round bidirectional UserSync export/import converges across two independent FFI engines
+  - id: REG-236
+    e2e_id: E2E-4060
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnEditPreeditRawApostropheSplits
+    area: ffi-bridge
+    summary: 50-turn apostrophe-delimited raw preedit edits produce non-empty candidates cleanly
+  - id: REG-237
+    e2e_id: E2E-4061
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnVoiceDebugLogAndConsolidateEntities
+    area: evolution-lifecycle
+    summary: 50-turn flight-recorder voice debug logging followed by entity consolidation succeeds cleanly
+  - id: REG-238
+    e2e_id: E2E-4062
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnEditableVoiceTargetPolicyTransitions
+    area: voice-target-policy
+    summary: 50-step foreground/background transitions toggle EditableVoiceTargetPolicy deterministically
+  - id: REG-239
+    e2e_id: E2E-4063
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnChunkTextForIMKDiverseCorpora
+    area: voice-commit-diff
+    summary: 50-turn chunkTextForIMK across arithmetic, classical, bilingual, and emoji corpora is lossless
+  - id: REG-240
+    e2e_id: E2E-4064
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnPanelBackdropThemeAndAppearanceUpdates
+    area: appearance-geometry
+    summary: 50-turn PanelBackdrop theme and corner radius updates on MainActor stay finite and non-negative
+  - id: REG-241
+    e2e_id: E2E-4065
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnSessionCreateDestroyChurnViaFFI
+    area: lifecycle-closure
+    summary: 50 sequential FFI session create/decode/destroy cycles across 7 hosts leave zero leaked sessions
+  - id: REG-242
+    e2e_id: E2E-4066
+    test: EndToEndFlightLifecycleTests/testLongitudinal50TurnDiagnosticsRingBufferCapInvariant
+    area: diagnostics-privacy
+    summary: 50 exception recordings enforce the 20-event ring buffer upper bound strictly
+  - id: REG-243
+    e2e_id: E2E-4067
+    test: EndToEndFlightLifecycleTests/testHostileNullFFIHandlesAndInvalidSessionsSafeFromSwift
+    area: ffi-safety
+    summary: Exhaustive null CChimeFFI engine handles and invalid session IDs never crash from Swift
+  - id: REG-244
+    e2e_id: E2E-4068
+    test: EndToEndFlightLifecycleTests/testHostileNullVoiceFFIHandlesSafeFromSwift
+    area: ffi-safety
+    summary: Exhaustive null CChimeFFI voice handles and nil string pointers degrade safely from Swift
+  - id: REG-245
+    e2e_id: E2E-4069
+    test: EndToEndFlightLifecycleTests/testHostileMalformedConfigAndSyncJsonRejectedViaFFI
+    area: ffi-safety
+    summary: Malformed JSON payloads are cleanly rejected by chime_set_config_json and chime_import_user_sync_json
+  - id: REG-246
+    e2e_id: E2E-4070
+    test: EndToEndFlightLifecycleTests/testHostileKeyInputUnknownKeyCodesEmojiAndControlBytes
+    area: keyboard-sandbox
+    summary: ChimeKeyInput returns 0 safely on unknown keyCodes, emoji, and CJK characters
+  - id: REG-247
+    e2e_id: E2E-4071
+    test: EndToEndFlightLifecycleTests/testHostileCandidateAppearanceNonFiniteAndExtremeGeometryBounds
+    area: appearance-geometry
+    summary: CandidateAppearance.cornerStyle sanitizes NaN, Inf, -Inf, negative, and huge geometry inputs
+  - id: REG-248
+    e2e_id: E2E-4072
+    test: EndToEndFlightLifecycleTests/testHostileCandidateLayoutCornerStyleAcrossScreenNotchAndUltraWideFontSizes
+    area: appearance-geometry
+    summary: CornerStyle respects half-height caps across font sizes 10-60 and ignores nil CALayer safely
+  - id: REG-249
+    e2e_id: E2E-4073
+    test: EndToEndFlightLifecycleTests/testHostileVoiceAudioResamplerNonFiniteRatesAndSamplesSafe
+    area: voice-audio
+    summary: VoiceAudioResampler handles zero, negative, NaN, and infinite sample rates and empty input safely
+  - id: REG-250
+    e2e_id: E2E-4074
+    test: EndToEndFlightLifecycleTests/testHostileNetworkProxyMalformedURLsNeverMutateURLSessionConfig
+    area: network-proxy
+    summary: Malformed proxy URLs are rejected without mutating URLSessionConfiguration
+  - id: REG-251
+    e2e_id: E2E-4075
+    test: EndToEndFlightLifecycleTests/testHostileMenuIconRendererBidiZeroWidthNulAndZwjStripped
+    area: menu-bar-badge
+    summary: MenuIconRenderer strips BiDi overrides, zero-width chars, NUL/control bytes, and bounds ZWJ glyphs
+  - id: REG-252
+    e2e_id: E2E-4076
+    test: EndToEndFlightLifecycleTests/testHostileSurroundingRangeOverflowNegativeAndNSNotFound
+    area: imk-safety
+    summary: SurroundingRange guards NSNotFound, Int.max overflow, negative doc length, and negative limits
+  - id: REG-253
+    e2e_id: E2E-4077
+    test: EndToEndFlightLifecycleTests/testHostileCorruptBinaryPlistInInputSourceRegistrarNoCrash
+    area: macos15-registration
+    summary: Corrupt binary HIToolbox plist returns false cleanly without crashing
+  - id: REG-254
+    e2e_id: E2E-4078
+    test: EndToEndFlightLifecycleTests/testHostileVoiceModelPackZeroByteFilesAndCorruptMetadataRejected
+    area: voice-pack-storage
+    summary: VoiceModelPack rejects zero-byte model files and corrupt manifest JSON cleanly
+  - id: REG-255
+    e2e_id: E2E-4079
+    test: EndToEndFlightLifecycleTests/testHostileVoicePolishZwjBidiAnd10KBTranscriptViaFFI
+    area: voice-itn
+    summary: 10KB transcript with ZWJ emoji, arithmetic punctuation, and E5 idioms survives voice polish FFI intact
+  - id: REG-256
+    e2e_id: E2E-4080
+    test: EndToEndFlightLifecycleTests/testHostileMinimalSuffixEditExtremeDivergentEmojiAndLongStrings
+    area: voice-commit-diff
+    summary: minimalSuffixEdit handles completely divergent 200-char ZWJ emoji strings without UTF-16 corruption
+  - id: REG-257
+    e2e_id: E2E-4081
+    test: EndToEndFlightLifecycleTests/testHostileChunkTextForIMKZeroAndNegativeMaxCharsSafe
+    area: voice-commit-diff
+    summary: chunkTextForIMK tolerates zero, negative maxChars, and empty strings without infinite loop
+  - id: REG-258
+    e2e_id: E2E-4082
+    test: EndToEndFlightLifecycleTests/testHostileModifierToggleUnknownRuleNeverToggles
+    area: modifier-chords
+    summary: Unknown modifier toggle rule strings safely return false on all events
+  - id: REG-259
+    e2e_id: E2E-4083
+    test: EndToEndFlightLifecycleTests/testHostileCapsLockNonCapsKeyCodeAndBackwardsTimestampSafe
+    area: modifier-caps-lock
+    summary: CapsLock toggle state ignores non-Caps keyCodes and handles negative/backwards event timestamps safely
+  - id: REG-260
+    e2e_id: E2E-4084
+    test: EndToEndFlightLifecycleTests/testHostileCandidateThemePaletteUnknownRawFallsBackToSystem
+    area: appearance-geometry
+    summary: CandidateThemePalette.resolve falls back to system theme on unknown or empty strings
+  - id: REG-261
+    e2e_id: E2E-4085
+    test: EndToEndFlightLifecycleTests/testHostileSlotStoreDeactivateUnknownKeyReturnsNil
+    area: lifecycle-slot-store
+    summary: SlotStore returns nil/0/false safely when queried or deactivated with unknown controller keys
+  - id: REG-262
+    e2e_id: E2E-4086
+    test: EndToEndFlightLifecycleTests/testHostileFFIGuidedRescoreNullCallbackAndStaleGenSafe
+    area: ffi-safety
+    summary: Guided rescore C-ABI safely returns nil on null engine or nil callback from Swift
+  - id: REG-263
+    e2e_id: E2E-4087
+    test: EndToEndFlightLifecycleTests/testHostileFFIImportMissingAndCorruptAssetReturnsMinusOne
+    area: ffi-safety
+    summary: chime_import_asset returns -1 on missing or corrupt dictionary files from Swift
+  - id: REG-264
+    e2e_id: E2E-4088
+    test: EndToEndFlightLifecycleTests/testLatencyBudget200SwiftFFIKeystrokesUnder500ms
+    area: latency-budget
+    summary: 200 end-to-end Swift-to-FFI keystrokes execute well under the 500ms budget
+  - id: REG-265
+    e2e_id: E2E-4089
+    test: EndToEndFlightLifecycleTests/testLatencyBudget200FocusSwitchAndVoiceTriggerTransitionsUnder100ms
+    area: latency-budget
+    summary: 200 rapid focus-switch and VoiceTriggerPolicy transitions complete under 100ms
+  - id: REG-266
+    e2e_id: E2E-4090
+    test: EndToEndFlightLifecycleTests/testLatencyBudget200VoicePolishFFIRoundtripsUnder250ms
+    area: latency-budget
+    summary: 200 Swift-to-FFI voice polish roundtrips complete under 250ms
+  - id: REG-267
+    e2e_id: E2E-4091
+    test: EndToEndFlightLifecycleTests/testConcurrencyDiagnosticsThreadSafeAcross8ConcurrentWorkers
+    area: concurrency-safety
+    summary: ChimeDiagnostics concurrent writes and reads across 80 iterations uphold 20-event cap safely
+  - id: REG-268
+    e2e_id: E2E-4092
+    test: EndToEndFlightLifecycleTests/testConcurrencyNetworkProxyThreadSafeReadsAndWrites
+    area: concurrency-safety
+    summary: ChimeNetworkProxy NSLock protects concurrent reads, writes, and URLSession applications
+  - id: REG-269
+    e2e_id: E2E-4093
+    test: EndToEndFlightLifecycleTests/testConcurrencyFFIEngineSharedHandleAcross6Threads
+    area: concurrency-safety
+    summary: Shared CChimeFFI engine handle survives concurrent 6-thread session create, typing, and destroy
+  - id: REG-270
+    e2e_id: E2E-4094
+    test: EndToEndFlightLifecycleTests/testConcurrencyVoiceHandleSharedAcross6Threads
+    area: concurrency-safety
+    summary: Shared CChimeFFI voice handle survives concurrent 6-thread PCM pushes and snapshot reads
+  - id: REG-271
+    e2e_id: E2E-4095
+    test: EndToEndFlightLifecycleTests/testConcurrencyVoicePolishFFIStatelessAcross8Threads
+    area: concurrency-safety
+    summary: Stateless chime_voice_polish_text produces exact outputs under 8-thread concurrent calls
+  - id: REG-272
+    e2e_id: E2E-4096
+    test: EndToEndFlightLifecycleTests/testConcurrencyVoiceAudioResamplerAcross8Threads
+    area: concurrency-safety
+    summary: VoiceAudioResampler executes concurrently across 8 threads with exact 16kHz output ratios
+  - id: REG-273
+    e2e_id: E2E-4097
+    test: EndToEndFlightLifecycleTests/testConcurrencyMinimalSuffixEditAndChunkTextAcross8Threads
+    area: concurrency-safety
+    summary: minimalSuffixEdit and chunkTextForIMK remain deterministic and lossless under 8-thread concurrency
+  - id: REG-274
+    e2e_id: E2E-4098
+    test: EndToEndFlightLifecycleTests/testConcurrencyCandidateAppearanceAndSurroundingRangeAcross8Threads
+    area: concurrency-safety
+    summary: CandidateAppearance and ChimeSurroundingRange remain thread-safe across 8 concurrent workers

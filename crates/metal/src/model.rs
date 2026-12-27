@@ -171,8 +171,33 @@ impl MetalBi12lModel {
     ///
     /// Returns [`MetalError`] if the adapter cannot be parsed or layer depth does not match.
     pub fn mount_lora_safetensors(&mut self, id: &str, path: &Path) -> Result<()> {
-        let adapter =
-            load_lora_adapter(&self.ctx, id, path, self.weights.config.num_hidden_layers)?;
+        let cfg = &self.weights.config;
+        let adapter = load_lora_adapter(&self.ctx, id, path, cfg.num_hidden_layers)?;
+        let hidden = u32::try_from(cfg.hidden_size).unwrap_or(0);
+        let q_dim = u32::try_from(cfg.num_attention_heads * cfg.head_dim).unwrap_or(0);
+        let kv_dim = u32::try_from(cfg.num_key_value_heads * cfg.head_dim).unwrap_or(0);
+        let inter = u32::try_from(cfg.intermediate_size).unwrap_or(0);
+        for (layer_idx, layer) in adapter.layers.iter().enumerate() {
+            for (proj_name, pair_opt, exp_in, exp_out) in [
+                ("q_proj", layer.q, hidden, q_dim),
+                ("k_proj", layer.k, hidden, kv_dim),
+                ("v_proj", layer.v, hidden, kv_dim),
+                ("o_proj", layer.o, q_dim, hidden),
+                ("gate_proj", layer.gate, hidden, inter),
+                ("up_proj", layer.up, hidden, inter),
+                ("down_proj", layer.down, inter, hidden),
+            ] {
+                if let Some(pair) = pair_opt
+                    && (pair.in_dim != exp_in || pair.out_dim != exp_out)
+                {
+                    return Err(MetalError::Weights(format!(
+                        "LoRA `{id}` layer {layer_idx} {proj_name} dim mismatch: got ({}, {}), \
+                         expected ({exp_in}, {exp_out})",
+                        pair.in_dim, pair.out_dim
+                    )));
+                }
+            }
+        }
         self.loras.retain(|existing| existing.id != id);
         self.loras.push(adapter);
         self.cached_prefix.clear();

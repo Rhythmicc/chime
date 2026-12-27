@@ -949,7 +949,8 @@ public final class ChimeVoiceController {
     /// Splits oversized transcripts into `<= 120`-character chunks (preferring punctuation bounds)
     /// so no macOS IMK / Electron / Chromium / WebView client ever drops an oversized XPC `insertText`.
     public nonisolated static func chunkTextForIMK(_ text: String, maxChars: Int = 120) -> [String] {
-        guard text.count > maxChars else {
+        let limit = max(1, maxChars)
+        guard text.count > limit else {
             return text.isEmpty ? [] : [text]
         }
         let chars = Array(text)
@@ -957,13 +958,13 @@ public final class ChimeVoiceController {
         var start = 0
         let breaks: Set<Character> = ["。", "！", "？", "；", "，", ".", "!", "?", ";", ",", "\n", " "]
         while start < chars.count {
-            let hardEnd = min(start + maxChars, chars.count)
+            let hardEnd = min(start + limit, chars.count)
             if hardEnd == chars.count {
                 chunks.append(String(chars[start..<hardEnd]))
                 break
             }
             var split = hardEnd
-            let minSearch = start + maxChars / 2
+            let minSearch = start + limit / 2
             var idx = hardEnd - 1
             while idx >= minSearch {
                 if breaks.contains(chars[idx]) {

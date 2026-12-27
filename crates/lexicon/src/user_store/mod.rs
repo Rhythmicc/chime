@@ -318,6 +318,9 @@ impl UserStore {
     /// Demotes or purges a misrecognized surface from `user_habits` when the user explicitly
     /// corrects it (`old_span -> new_span`), preventing ASR hallucinations or typos from
     /// self-poisoning future Pinyin or Voice context biasing.
+    ///
+    /// Symmetrically cleans `app_affinity` (in RAM and SQLite) alongside `user_habits` and
+    /// `custom_words` so purged or demoted surfaces leave zero ghost affinity shards.
     pub fn demote_or_purge_misrecognition(&mut self, reading: &str, surface: &str) {
         if reading.is_empty() || surface.is_empty() {
             return;
@@ -331,14 +334,77 @@ impl UserStore {
             if let Some(list) = self.custom_words.get_mut(reading) {
                 list.retain(|(s, _)| s != surface);
             }
-            if let Some(conn) = &self.conn
-                && let Ok(mut stmt) = conn
+            self.app_affinity.retain(|k, _| k.1 != surface);
+            if let Some(bucket) = self.negative_overrides.get_mut(reading) {
+                bucket.retain(|(_, pref, _)| pref != surface);
+                if bucket.is_empty() {
+                    self.negative_overrides.remove(reading);
+                }
+            }
+            for list in self.user_bigrams.values_mut() {
+                list.retain(|(next, _, _)| next != surface);
+            }
+            self.user_bigrams.retain(|_, list| !list.is_empty());
+            if let Some(conn) = &self.conn {
+                if let Ok(mut stmt) = conn
                     .prepare_cached("DELETE FROM user_habits WHERE reading = ?1 AND surface = ?2")
-            {
-                let _ = stmt.execute(params![reading, surface]);
+                {
+                    let _ = stmt.execute(params![reading, surface]);
+                }
+                if let Ok(mut stmt) =
+                    conn.prepare_cached("DELETE FROM app_affinity WHERE surface = ?1")
+                {
+                    let _ = stmt.execute(params![surface]);
+                }
+                if let Ok(mut stmt) = conn.prepare_cached(
+                    "DELETE FROM negative_feedback WHERE reading = ?1 AND preferred_surface = ?2",
+                ) {
+                    let _ = stmt.execute(params![reading, surface]);
+                }
+                if let Ok(mut stmt) =
+                    conn.prepare_cached("DELETE FROM user_bigrams WHERE next_surface = ?1")
+                {
+                    let _ = stmt.execute(params![surface]);
+                }
             }
         } else {
             self.revert_commit(reading, surface);
+            let mut updated_apps: Vec<(String, u32)> = Vec::new();
+            let mut removed_apps: Vec<String> = Vec::new();
+            for (k, count) in &mut self.app_affinity {
+                if k.1 == surface {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        removed_apps.push(k.0.clone());
+                    } else {
+                        updated_apps.push((k.0.clone(), *count));
+                    }
+                }
+            }
+            if !removed_apps.is_empty() {
+                self.app_affinity.retain(|_, count| *count > 0);
+            }
+            if let Some(conn) = &self.conn {
+                if !removed_apps.is_empty()
+                    && let Ok(mut stmt) = conn.prepare_cached(
+                        "DELETE FROM app_affinity WHERE app_bundle_id = ?1 AND surface = ?2",
+                    )
+                {
+                    for app in &removed_apps {
+                        let _ = stmt.execute(params![app, surface]);
+                    }
+                }
+                if !updated_apps.is_empty()
+                    && let Ok(mut stmt) = conn.prepare_cached(
+                        "UPDATE app_affinity SET count = ?3 WHERE app_bundle_id = ?1 AND surface \
+                         = ?2",
+                    )
+                {
+                    for (app, cnt) in &updated_apps {
+                        let _ = stmt.execute(params![app, surface, cnt]);
+                    }
+                }
+            }
         }
     }
 
