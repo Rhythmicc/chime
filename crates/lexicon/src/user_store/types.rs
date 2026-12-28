@@ -147,8 +147,9 @@ pub struct UserSyncImportReport {
 /// Schema/algorithm version for automatic silent migration of `consolidated_entities`
 /// (`clade:RFC-119`: v2 adds lexicon Shannon-surprisal filtering; v3 preserves OOV personal names
 /// with repeated habits or explicit negative feedback even when their individual characters are
-/// common, fixing GitHub #100).
-pub const ENTITY_CONSOLIDATION_VERSION: u32 = 3;
+/// common, fixing GitHub #100; v4 prevents everyday dictionary words and established keyboard
+/// habits from being falsely marked `suppressed = 1` after isolated contextual homophone edits).
+pub const ENTITY_CONSOLIDATION_VERSION: u32 = 4;
 
 /// Default cadence (24 hours) for automatic daily local proper-noun consolidation.
 pub const ENTITY_CONSOLIDATION_INTERVAL_SECS: u64 = 86_400;

@@ -155,6 +155,7 @@ impl UserStore {
         Self::migrate_pingpong_overrides_once(&conn);
         store.load_tables_from_conn(&conn)?;
         store.conn = Some(conn);
+        store.migrate_cycle_and_reranker_hygiene_once();
 
         // Automatic, idempotent silent migration & daily refresh (`clade:RFC-119`):
         // if an existing user database has not yet migrated to the current consolidation schema
@@ -288,6 +289,93 @@ impl UserStore {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [],
         );
+    }
+
+    /// One-time automatic silent migration (`cycle_cleanup_v2`) that:
+    /// 1. Neutralizes historical multi-hop cycles in `negative_feedback` (e.g. `部署 -> 步数 ->
+    ///    部属 -> 部署`) that could not be cleared by 2-cycle ping-pong cleanup.
+    /// 2. Scrubs stale negative `reading_surface_bias` weights in `personal_reranker_state` when
+    ///    they penalize an established high-frequency personal habit (`commit_count >= 5`) that
+    ///    lacks overwhelming rejection evidence (`net_rej < 3`).
+    fn migrate_cycle_and_reranker_hygiene_once(&mut self) {
+        let already_done = self
+            .conn
+            .as_ref()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT value FROM sync_meta WHERE key = 'cycle_cleanup_v2'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+            })
+            .is_some_and(|v| v == "1");
+        if already_done {
+            return;
+        }
+
+        // 1. Neutralize any pre-existing cycles per reading in `negative_overrides`.
+        let readings: Vec<String> = self.negative_overrides.keys().cloned().collect();
+        for reading in readings {
+            let mut guard_iters = 0usize;
+            while guard_iters < 32 {
+                guard_iters += 1;
+                let edges: Vec<(String, String, u32)> = self
+                    .negative_overrides
+                    .get(&reading)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut found_cycle: Option<Vec<(String, String)>> = None;
+                for (rej, pref, cnt) in &edges {
+                    if *cnt == 0 {
+                        continue;
+                    }
+                    if let Some(mut path) = self.find_negative_feedback_cycle(&reading, pref, rej) {
+                        path.push((rej.clone(), pref.clone()));
+                        found_cycle = Some(path);
+                        break;
+                    }
+                }
+                let Some(cycle) = found_cycle else {
+                    break;
+                };
+                for (edge_rej, edge_pref) in cycle {
+                    self.decrement_negative_feedback_edge(&reading, &edge_rej, &edge_pref);
+                }
+            }
+        }
+
+        // 2. Scrub poisoned negative `reading_surface_bias` entries against established habits.
+        let mut scrubbed = false;
+        let mut cleaned_rr = self.personal_reranker.clone();
+        cleaned_rr.reading_surface_bias.retain(|key, bias| {
+            if *bias >= -0.05 {
+                return true;
+            }
+            let Some((reading, surface)) = key.split_once('\t') else {
+                return true;
+            };
+            let auth = self.candidate_authority(reading, surface, 0);
+            let net_rej = auth.neg_rej_count.saturating_sub(auth.neg_pref_count);
+            if auth.commit_count >= 5 && net_rej < 3 {
+                scrubbed = true;
+                false
+            } else {
+                true
+            }
+        });
+        if scrubbed {
+            let updated_secs = cleaned_rr.updated_secs;
+            self.save_personal_reranker(cleaned_rr, updated_secs);
+        }
+
+        if let Some(conn) = &self.conn {
+            let _ = conn.execute(
+                "INSERT INTO sync_meta (key, value) VALUES ('cycle_cleanup_v2', '1')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            );
+        }
     }
 
     pub(super) fn load_tables_from_conn(&mut self, conn: &Connection) -> rusqlite::Result<()> {

@@ -281,12 +281,31 @@ impl UserStore {
         }
 
         // 5. Build suppression set (terms explicitly corrected away more often than preferred).
+        // Never suppress genuine everyday dictionary words (`log_prob >= -5.2`, e.g. `部署`,
+        // `问题`, `使用`) or terms the user has repeatedly committed via keyboard
+        // (`habit_commits >= 5` and `habit_commits > rej_cnt * 2`): isolated contextual homophone
+        // edits mean both words are valid in different contexts, NOT that the rejected word is a
+        // misrecognition slip (`受精体`, `陈旭军`, `BadIme`).
         let mut suppressed_map: HashMap<String, String> = HashMap::new();
         for (rk, (surf, rej_cnt)) in rejected_counts {
             let pref_cnt = preferred_counts.get(&rk).copied().unwrap_or(0);
-            if rej_cnt > pref_cnt {
-                suppressed_map.insert(rk, surf);
+            if rej_cnt <= pref_cnt {
+                continue;
             }
+            let habit_commits = acc_by_key
+                .get(&rk)
+                .filter(|a| (a.source_mask & SRC_HABIT) != 0)
+                .map_or(0, |a| a.evidence_count);
+            let is_established_habit =
+                habit_commits >= 5 && habit_commits > rej_cnt.saturating_mul(2);
+            let is_common_lexicon_word = lexicon.is_some_and(|lex| {
+                lex.lookup_cjk_static_log_prob(&surf)
+                    .is_some_and(|lp| lp >= -5.2)
+            });
+            if is_established_habit || (is_common_lexicon_word && rej_cnt < 4) {
+                continue;
+            }
+            suppressed_map.insert(rk, surf);
         }
 
         // 6. Score, filter noise, and guard against unverified ASR self-poisoning.

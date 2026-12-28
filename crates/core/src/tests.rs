@@ -2547,3 +2547,125 @@ fn route_a_merge_keeps_short_phrase_top4_and_interleaves_overflow_before_rare_si
          (`{pos_rare}`)"
     );
 }
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn route_a_merge_never_drops_exact_stage1_words_or_lets_single_rejection_bury_habit() {
+    use chime_decoder::{Candidate, MatchKind};
+    use chime_neural::NeuralBeamCandidate;
+
+    let mut engine = ChimeEngine::new(ChimeConfig::default());
+    let now = 1_798_410_000_u64;
+    for i in 0..30 {
+        engine
+            .user_store
+            .record_commit("bushu", "部署", "com.mitchellh.ghostty", now - 60 + i);
+    }
+    for i in 0..5 {
+        engine
+            .user_store
+            .record_commit("bushu", "步数", "com.mitchellh.ghostty", now - 20 + i);
+    }
+    // Repro: a single contextual pick of `步数` over `部署`.
+    engine
+        .user_store
+        .record_negative_feedback("bushu", "部署", "步数");
+
+    // Stage 1 produces exact dictionary words `部署`, `步数`, `部属`, `不输` plus partial singles.
+    let stage1 = vec![
+        Candidate {
+            text: "步数".into(),
+            score: -2.0,
+            kind: MatchKind::Exact,
+            consumed_bytes: 5,
+        },
+        Candidate {
+            text: "部署".into(),
+            score: -2.5,
+            kind: MatchKind::Exact,
+            consumed_bytes: 5,
+        },
+        Candidate {
+            text: "部属".into(),
+            score: -4.8,
+            kind: MatchKind::Exact,
+            consumed_bytes: 5,
+        },
+        Candidate {
+            text: "不输".into(),
+            score: -5.2,
+            kind: MatchKind::Exact,
+            consumed_bytes: 5,
+        },
+        Candidate {
+            text: "不".into(),
+            score: -6.0,
+            kind: MatchKind::Exact,
+            consumed_bytes: 2,
+        },
+        Candidate {
+            text: "部".into(),
+            score: -6.2,
+            kind: MatchKind::Exact,
+            consumed_bytes: 2,
+        },
+    ];
+
+    // Simulate Route A beam returning wide-spread neural candidates where `部属` is omitted from
+    // `ncands` (falling to `tail_base`, > 9.0 nats below `top_score`) AND an ungrounded forced-beam
+    // garbage candidate (`布暑`) also appears far below `top_score`.
+    let ncands = vec![
+        NeuralBeamCandidate {
+            text: "步数".into(),
+            score: -2.5,
+            lm_log_prob: -2.5,
+            channel_cost: 0.0,
+            is_exact: true,
+            consumed_bytes: 5,
+        },
+        NeuralBeamCandidate {
+            text: "不输".into(),
+            score: -10.5,
+            lm_log_prob: -10.5,
+            channel_cost: 0.0,
+            is_exact: true,
+            consumed_bytes: 5,
+        },
+        NeuralBeamCandidate {
+            text: "布暑".into(),
+            score: -11.0,
+            lm_log_prob: -11.0,
+            channel_cost: 0.0,
+            is_exact: true,
+            consumed_bytes: 5,
+        },
+    ];
+
+    let merged = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "当然",
+        "bushu",
+        now,
+        &stage1,
+        ncands,
+    );
+    let texts: Vec<&str> = merged.iter().map(|c| c.text.as_str()).collect();
+
+    // 1. 30-commit habit `部署` MUST survive Route A merge and stay on Page 1 (top 4)!
+    let pos_bushu = texts.iter().position(|&t| t == "部署");
+    assert!(
+        pos_bushu.is_some_and(|p| p < 4),
+        "30-commit `部署` must remain on Page 1 after Route A merge, got {texts:?}"
+    );
+    // 2. Even exact Stage-1 dictionary word `部属` omitted from `ncands` with delta > 9.0 MUST
+    //    remain reachable in the candidate list instead of disappearing!
+    assert!(
+        texts.contains(&"部属"),
+        "exact Stage-1 word `部属` must never be pruned from candidate list, got {texts:?}"
+    );
+    // 3. Ungrounded forced-beam garbage (`布暑`, delta > 5.5) is still pruned cleanly!
+    assert!(
+        !texts.contains(&"布暑"),
+        "ungrounded garbage `布暑` should still be pruned, got {texts:?}"
+    );
+}

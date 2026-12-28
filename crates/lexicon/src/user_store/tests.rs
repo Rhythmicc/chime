@@ -611,3 +611,115 @@ fn pingpong_negative_feedback_cancels_symmetrically_and_migrates_legacy_db() {
     assert!(!slips.contains(&"fly"));
     assert!(slips.contains(&"眼开"));
 }
+
+#[test]
+fn three_cycle_negative_feedback_neutralizes_and_established_habits_never_get_suppressed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("cycle_hygiene.db");
+
+    // 1. Live 3-cycle neutralization (`部署 -> 步数 -> 部属 -> 部署`), while non-cycle chain stays.
+    {
+        let mut store = UserStore::open_sqlite(&db_path).unwrap();
+        for i in 0..30 {
+            store.record_commit("bushu", "部署", "com.mitchellh.ghostty", 10_000 + i);
+        }
+        for i in 0..5 {
+            store.record_commit("bushu", "步数", "com.mitchellh.ghostty", 10_050 + i);
+        }
+        store.record_negative_feedback("bushu", "部署", "步数");
+        // Single contextual rejection against a 30-commit habit must NOT poison reranker pairs
+        // or mark `部署` suppressed during consolidation!
+        let pairs = store.build_reranker_training_pairs(100);
+        assert!(
+            !pairs
+                .iter()
+                .any(|p| p.reading == "bushu" && p.rejected_surface == "部署"),
+            "1 contextual pick of `步数` must not emit a hard negative pair against 30-commit \
+             `部署`"
+        );
+        let _ = store.consolidate_entities_at(10_200, true);
+        assert!(
+            !store.is_suppressed_entity("部署"),
+            "established 30-commit habit `部署` must never be marked suppressed"
+        );
+
+        // Complete a 3-cycle: `部署 -> 步数`, `步数 -> 部属`, `部属 -> 部署`.
+        store.record_negative_feedback("bushu", "步数", "部属");
+        store.record_negative_feedback("bushu", "部属", "部署");
+        assert!(
+            store
+                .negative_feedback_entries()
+                .iter()
+                .all(|(r, _, _, _)| r != "bushu"),
+            "3-cycle on `bushu` must neutralize cleanly"
+        );
+
+        // Non-cycle chain `凯模 -> 楷模 -> 开模` must remain intact.
+        store.record_negative_feedback("kaimo", "楷模", "开模");
+        store.record_negative_feedback("kaimo", "凯模", "楷模");
+        let kaimo_rows: Vec<_> = store
+            .negative_feedback_entries()
+            .into_iter()
+            .filter(|(r, _, _, _)| r == "kaimo")
+            .collect();
+        assert_eq!(kaimo_rows.len(), 2);
+    }
+
+    // 2. Automatic silent migration (`cycle_cleanup_v2` + consolidation v4) heals a legacy DB
+    //    containing a 3-cycle, a falsely suppressed high-frequency habit, and poisoned negative
+    //    `reading_surface_bias` in `reranker_active`.
+    let legacy_db = dir.path().join("legacy_cycle_poisoned.db");
+    {
+        let mut store = UserStore::open_sqlite(&legacy_db).unwrap();
+        for i in 0..30 {
+            store.record_commit("bushu", "部署", "com.mitchellh.ghostty", 20_000 + i);
+        }
+        let mut poisoned_rr = crate::PersonalRerankerWeights {
+            version: 1,
+            updated_secs: 20_100,
+            train_pairs: 100,
+            ..Default::default()
+        };
+        poisoned_rr
+            .reading_surface_bias
+            .insert("bushu\t部署".to_string(), -0.54);
+        poisoned_rr
+            .reading_surface_bias
+            .insert("bushu\t步数".to_string(), 0.61);
+        store.save_personal_reranker(poisoned_rr, 20_100);
+    }
+    {
+        let conn = rusqlite::Connection::open(&legacy_db).unwrap();
+        conn.execute_batch(
+            "DELETE FROM sync_meta WHERE key IN ('cycle_cleanup_v2', 'consolidation_schema_ver');
+             INSERT OR REPLACE INTO negative_feedback VALUES ('bushu', '部署', '步数', 1);
+             INSERT OR REPLACE INTO negative_feedback VALUES ('bushu', '步数', '部属', 1);
+             INSERT OR REPLACE INTO negative_feedback VALUES ('bushu', '部属', '部署', 1);
+             INSERT OR REPLACE INTO consolidated_entities
+               (canonical, entity_kind, reading, confidence, evidence_count, session_count,
+                source_mask, last_seen_secs, updated_secs, suppressed)
+               VALUES ('部署', 'cjk', 'bushu', 0.0, 1, 1, 4, 20100, 20100, 1);",
+        )
+        .unwrap();
+    }
+
+    let healed = UserStore::open_sqlite(&legacy_db).unwrap();
+    assert!(
+        healed
+            .negative_feedback_entries()
+            .iter()
+            .all(|(r, _, _, _)| r != "bushu"),
+        "migration must clear legacy 3-cycle on `bushu`"
+    );
+    assert!(
+        !healed
+            .personal_reranker()
+            .reading_surface_bias
+            .contains_key("bushu\t部署"),
+        "migration must scrub poisoned negative reranker bias on 30-commit `部署`"
+    );
+    assert!(
+        !healed.is_suppressed_entity("部署"),
+        "consolidation v4 migration must un-suppress 30-commit `部署`"
+    );
+}

@@ -436,33 +436,12 @@ impl UserStore {
         if rejected.chars().count() <= 1 && preferred.chars().count() <= 1 {
             return;
         }
-        // Cancel out opposite-direction ping-pong entries symmetrically.
-        if let Some(bucket) = self.negative_overrides.get_mut(reading)
-            && let Some(pos) = bucket
-                .iter()
-                .position(|(rej, pref, _)| rej == preferred && pref == rejected)
-        {
-            let remaining = bucket[pos].2.saturating_sub(1);
-            if remaining == 0 {
-                bucket.remove(pos);
-                if let Some(conn) = &self.conn
-                    && let Ok(mut stmt) = conn.prepare_cached(
-                        "DELETE FROM negative_feedback
-                         WHERE reading = ?1 AND rejected_surface = ?2 AND preferred_surface = ?3",
-                    )
-                {
-                    let _ = stmt.execute(params![reading, preferred, rejected]);
-                }
-            } else {
-                bucket[pos].2 = remaining;
-                if let Some(conn) = &self.conn
-                    && let Ok(mut stmt) = conn.prepare_cached(
-                        "UPDATE negative_feedback SET count = ?4
-                         WHERE reading = ?1 AND rejected_surface = ?2 AND preferred_surface = ?3",
-                    )
-                {
-                    let _ = stmt.execute(params![reading, preferred, rejected, remaining]);
-                }
+        // Neutralize direct 2-cycles (`A -> B` vs `B -> A`) AND multi-hop cycles
+        // (`部署 -> 步数 -> 部属 -> 部署`) symmetrically so contradictory contextual edits never
+        // lock a reading into a permanent negative-feedback loop.
+        if let Some(cycle_edges) = self.find_negative_feedback_cycle(reading, preferred, rejected) {
+            for (edge_rej, edge_pref) in cycle_edges {
+                self.decrement_negative_feedback_edge(reading, &edge_rej, &edge_pref);
             }
             return;
         }
@@ -478,6 +457,90 @@ impl UserStore {
             )
         {
             let _ = stmt.execute(params![reading, rejected, preferred, updated]);
+        }
+    }
+
+    /// Finds a shortest existing directed path `start ->* target` in `negative_overrides[reading]`
+    /// (length `>= 1`, bounded to 4 hops). A non-empty result means adding `target -> start` would
+    /// form a preference cycle (`A -> B -> A` or `A -> B -> C -> A`).
+    fn find_negative_feedback_cycle(
+        &self,
+        reading: &str,
+        start: &str,
+        target: &str,
+    ) -> Option<Vec<(String, String)>> {
+        let bucket = self.negative_overrides.get(reading)?;
+        if bucket.is_empty() {
+            return None;
+        }
+        // Fast path: direct 2-cycle `(start -> target)`.
+        if bucket
+            .iter()
+            .any(|(rej, pref, cnt)| *cnt > 0 && rej == start && pref == target)
+        {
+            return Some(vec![(start.to_string(), target.to_string())]);
+        }
+        // Bounded BFS (max 4 hops) for 3-cycles / 4-cycles such as `部署 -> 步数 -> 部属 -> 部署`.
+        let mut queue: std::collections::VecDeque<(&str, Vec<(String, String)>)> =
+            std::collections::VecDeque::new();
+        let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        visited.insert(start);
+        queue.push_back((start, Vec::new()));
+        while let Some((cur, path)) = queue.pop_front() {
+            if path.len() >= 4 {
+                continue;
+            }
+            for (rej, pref, cnt) in bucket {
+                if *cnt == 0 || rej != cur {
+                    continue;
+                }
+                let mut next_path = path.clone();
+                next_path.push((rej.clone(), pref.clone()));
+                if pref == target {
+                    return Some(next_path);
+                }
+                if visited.insert(pref.as_str()) {
+                    queue.push_back((pref.as_str(), next_path));
+                }
+            }
+        }
+        None
+    }
+
+    fn decrement_negative_feedback_edge(&mut self, reading: &str, rejected: &str, preferred: &str) {
+        let Some(bucket) = self.negative_overrides.get_mut(reading) else {
+            return;
+        };
+        let Some(pos) = bucket
+            .iter()
+            .position(|(rej, pref, _)| rej == rejected && pref == preferred)
+        else {
+            return;
+        };
+        let remaining = bucket[pos].2.saturating_sub(1);
+        if remaining == 0 {
+            bucket.remove(pos);
+            if bucket.is_empty() {
+                self.negative_overrides.remove(reading);
+            }
+            if let Some(conn) = &self.conn
+                && let Ok(mut stmt) = conn.prepare_cached(
+                    "DELETE FROM negative_feedback
+                     WHERE reading = ?1 AND rejected_surface = ?2 AND preferred_surface = ?3",
+                )
+            {
+                let _ = stmt.execute(params![reading, rejected, preferred]);
+            }
+        } else {
+            bucket[pos].2 = remaining;
+            if let Some(conn) = &self.conn
+                && let Ok(mut stmt) = conn.prepare_cached(
+                    "UPDATE negative_feedback SET count = ?4
+                     WHERE reading = ?1 AND rejected_surface = ?2 AND preferred_surface = ?3",
+                )
+            {
+                let _ = stmt.execute(params![reading, rejected, preferred, remaining]);
+            }
         }
     }
 

@@ -495,6 +495,21 @@ impl UserStore {
     pub fn build_reranker_training_pairs(&self, max_samples: usize) -> Vec<RerankerTrainingPair> {
         let mut pairs = Vec::new();
         for (reading, rej, pref, count) in self.negative_feedback_entries() {
+            // Skip low-count isolated contextual rejections when the rejected surface is an
+            // established high-frequency personal habit (e.g. `部署` 30 commits vs 1 contextual
+            // pick of `步数`), so the linear reranker never learns a permanent negative reading
+            // bias against everyday words.
+            let rej_commits = self
+                .habits
+                .get(&(reading.as_str(), rej.as_str()) as &dyn crate::user_store::PairKeyRef)
+                .map_or(0, |h| h.commit_count);
+            let pref_commits = self
+                .habits
+                .get(&(reading.as_str(), pref.as_str()) as &dyn crate::user_store::PairKeyRef)
+                .map_or(0, |h| h.commit_count);
+            if count < 3 && rej_commits >= 5 && rej_commits > pref_commits.saturating_mul(2) {
+                continue;
+            }
             pairs.push(RerankerTrainingPair {
                 reading,
                 app_bundle_id: String::new(),

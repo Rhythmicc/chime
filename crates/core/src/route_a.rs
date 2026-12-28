@@ -116,7 +116,7 @@ impl ChimeEngine {
                 };
                 if raw_clone.len() >= 2
                     && !is_single_syl
-                    && extra_stage1_candidates.len() < 8
+                    && extra_stage1_candidates.len() < 12
                     && !extra_stage1_candidates
                         .iter()
                         .any(|(t, _, _)| t == &lc.text)
@@ -293,6 +293,8 @@ impl ChimeEngine {
             .count();
 
         let mut stage1_full: Vec<Candidate> = Vec::new();
+        let mut stage1_exact_texts: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         let mut stage1_completions: Vec<Candidate> = Vec::new();
         let mut middle_partial: Vec<Candidate> = Vec::new();
         let mut raw_fallback: Vec<Candidate> = Vec::new();
@@ -303,6 +305,9 @@ impl ChimeEngine {
                 } else if cand.kind == MatchKind::Completion {
                     stage1_completions.push(cand.clone());
                 } else {
+                    if cand.kind == MatchKind::Exact {
+                        stage1_exact_texts.insert(cand.text.clone());
+                    }
                     stage1_full.push(cand.clone());
                 }
             } else {
@@ -453,14 +458,19 @@ impl ChimeEngine {
                     .is_user_dict_match(&lookup_raw, text, self.config.scheme);
             let net_rej = auth.neg_rej_count.saturating_sub(auth.neg_pref_count);
             let net_pref = auth.neg_pref_count.saturating_sub(auth.neg_rej_count);
-            if net_rej > 0 {
+            // If the user has overwhelmingly committed this word historically (e.g. `部署` 30x vs
+            // 1 contextual pick of `步数`), a rare contextual rejection must NOT strip its
+            // protection or banish it from candidate pages.
+            let habit_overwhelms_rej =
+                auth.commit_count >= 5 && auth.commit_count >= u64::from(net_rej).saturating_mul(4);
+            if net_rej > 0 && !habit_overwhelms_rej {
                 let text_is_common = self
                     .lexicon
                     .lookup_cjk_static_log_prob(text)
                     .is_some_and(|lp| lp >= -4.85);
-                // Keep peer common homophones (`同意`/`统一`, `上线`/`上限`) contestable by
-                // context instead of permanently burying one after a single contextual edit.
-                let scale = if text_is_common && best_is_common_word && net_rej < 4 {
+                // Keep peer homophones (`同意`/`统一`, `上线`/`上限`, `部署`/`步数`) contestable
+                // by context instead of permanently burying one after a single contextual edit.
+                let scale = if (text_is_common || best_is_common_word) && net_rej < 4 {
                     0.30
                 } else {
                     0.80
@@ -471,16 +481,19 @@ impl ChimeEngine {
             }
             let weight_bonus = (1.0 + auth.decayed_weight.max(0.0)).ln();
             if net_pref >= 1 {
-                let text_is_common = self
-                    .lexicon
-                    .lookup_cjk_static_log_prob(text)
-                    .is_some_and(|lp| lp >= -4.85);
-                // Context-dependent common homophone peers (`同意 ⇄ 统一`, `上线 ⇄ 上限`,
-                // `回复 ⇄ 恢复`, `消费 ⇄ 小费`) receive a gentle tie-breaking nudge rather than a
-                // context-blind hard floor unless preference is overwhelming (`net_pref >= 4`).
-                // Rare/OOV personal entities (`颜楷`, `魏碑`, `落墨`, `张聚夫`) keep full
-                // authority.
-                if text_is_common && best_is_common_word && net_pref < 4 && !is_user_dict {
+                let text_lp = self.lexicon.lookup_cjk_static_log_prob(text);
+                let in_dictionary = text_lp.is_some();
+                let text_is_common = text_lp.is_some_and(|lp| lp >= -4.85);
+                // Context-dependent dictionary homophone peers where an established common word
+                // competes (`同意 ⇄ 统一`, `上线 ⇄ 上限`, `回复 ⇄ 恢复`, `部署 ⇄ 步数`) receive a
+                // gentle tie-breaking nudge rather than a context-blind hard floor unless
+                // preference is overwhelming (`net_pref >= 4`). Rare/OOV personal entities
+                // (`颜楷`, `魏碑`, `落墨`, `张聚夫`, `瘦金体`) keep full hard-floor authority.
+                if in_dictionary
+                    && (text_is_common || best_is_common_word)
+                    && net_pref < 4
+                    && !is_user_dict
+                {
                     #[allow(clippy::cast_precision_loss)]
                     let gentle_nudge = 0.25 + 0.10 * (net_pref.min(3) as f32);
                     return (None, 0.0, gentle_nudge);
@@ -651,6 +664,8 @@ impl ChimeEngine {
                     .all(|ch| ('\u{4E00}'..='\u{9FA5}').contains(&ch));
                 let is_grounded = !is_pure_cjk
                     || chime_lexicon::is_lexically_grounded_cjk(&self.lexicon, &cand.text);
+                let is_lexicon_exact = cand.kind == MatchKind::Exact
+                    && (stage1_exact_texts.contains(&cand.text) || is_grounded);
                 let qualifies_front = (is_protected && front.len() < 4)
                     || (front.len() < max_front
                         && cand.kind == MatchKind::Exact
@@ -669,9 +684,12 @@ impl ChimeEngine {
                         });
                 if qualifies_front {
                     front.push(cand);
-                } else if overflow_buf.len() < 12
-                    && (is_protected || delta <= if is_grounded { 7.5 } else { 5.5 })
-                {
+                } else if (is_protected || is_lexicon_exact) && overflow_buf.len() < 48 {
+                    // Never drop genuine exact lexicon / user-habit words (e.g. `部署` after
+                    // Route A arrives): even when another homophone leads Page 1, every valid
+                    // dictionary homophone remains reachable on Page 2+ instead of disappearing!
+                    overflow_buf.push(cand);
+                } else if overflow_buf.len() < 12 && delta <= if is_grounded { 7.5 } else { 5.5 } {
                     overflow_buf.push(cand);
                 }
             }
