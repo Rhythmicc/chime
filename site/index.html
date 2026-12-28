@@ -155,7 +155,7 @@
       <div class="container">
         <div class="section-header">
           <p class="eyebrow" data-i18n="bench.eyebrow">零泄露官方评测基准（键盘 22,328 条 + 离线语音全消融矩阵）</p>
-          <h2 data-i18n="bench.title">端到端准确率与内存演进（v0.10.0 → v0.45.5 · Tensa 0.12 零 unsafe 原生 Metal 3.1 + 4,098 项 Flight-Recorder 正交 E2E 加固 + 单字语素重构与同音词乒乓根治）</h2>
+          <h2 data-i18n="bench.title">端到端准确率与内存演进（v0.10.0 → v0.45.6 · Tensa 0.12 零 unsafe 原生 Metal 3.1 + 浏览器语音零卡死 + 精确候选永不丢失）</h2>
           <p data-i18n="bench.desc">
             键盘侧覆盖 5 套官方测试集（含 <code>test_holdout</code> 1,010 条与 <code>test_holdout_10k</code> 10,000 条严格盲测）；语音侧覆盖 <code>FLEURS</code>、<code>ASCEND</code> 真实人声中英混说、<code>Bilingual-Tech-30</code>（75 实体）、<code>Deliver-75</code> 与 <code>W12-Grad24</code> 毕业套件。
           </p>
@@ -247,7 +247,7 @@
                 <td class="num"><strong>82.07%</strong> (Hit@5 91.25%)</td>
               </tr>
               <tr class="highlight">
-                <td><code>v0.36.0–v0.45.5</code> · <strong>Tensa 0.12 全栈零 MLX / 零 <code>unsafe</code> 原生 Metal 3.1（键盘 + <code>tensa-qwen3</code>/<code>tensa-qwen3-asr</code> + 4,098 项 Flight-Recorder 正交 E2E 与 9 项生产加固 + 单字语素重构与同音词乒乓根治 + 黏着多音字防护与 Top-5 黄金漏斗 + OOV 人名原生记忆 + 强类型生命周期闭环 + 双拼模糊音/日期防闪烁 + 无冲突 Caps Lock + 端侧夜间自进化 <code>BI-12L</code> Micro-LoRA + 三阶段正交语音管线 + 统一数字 ITN 引擎 + <code>Rewrite-LoRA v16</code> · 0 C++ 依赖）</strong></td>
+                <td><code>v0.36.0–v0.45.6</code> · <strong>Tensa 0.12 全栈零 MLX / 零 <code>unsafe</code> 原生 Metal 3.1（键盘 + <code>tensa-qwen3</code>/<code>tensa-qwen3-asr</code> + 浏览器语音防卡死与精确候选永不丢失 + 4,098 项 Flight-Recorder 正交 E2E 与 9 项生产加固 + 单字语素重构与同音词乒乓根治 + 黏着多音字防护与 Top-5 黄金漏斗 + OOV 人名原生记忆 + 强类型生命周期闭环 + 双拼模糊音/日期防闪烁 + 无冲突 Caps Lock + 端侧夜间自进化 <code>BI-12L</code> Micro-LoRA + 三阶段正交语音管线 + 统一数字 ITN 引擎 + <code>Rewrite-LoRA v16</code> · 0 C++ 依赖）</strong></td>
                 <td class="num"><strong>139.6 MB</strong></td>
                 <td class="num"><strong>95.55%</strong> (Hit@3 98.81%)</td>
                 <td class="num"><strong>95.35%</strong> (+0.10% vs MLX)</td>
@@ -262,9 +262,9 @@
           <table class="bench-table">
             <thead>
               <tr>
-                <th>v0.45.5 全栈零 MLX 原生 Metal 3.1 vs MLX 实测对比（Apple M5 Pro 本机）</th>
+                <th>v0.45.6 全栈零 MLX 原生 Metal 3.1 vs MLX 实测对比（Apple M5 Pro 本机）</th>
                 <th class="num">v0.35.0 MLX 基线</th>
-                <th class="num">v0.45.5 全栈零 MLX Metal 3.1</th>
+                <th class="num">v0.45.6 全栈零 MLX Metal 3.1</th>
                 <th class="num">改善幅度</th>
               </tr>
             </thead>
@@ -429,7 +429,7 @@
                 <td class="num"><strong>短句 35 ms 极速 · 长句 &lt;=50% 占空比</strong></td>
               </tr>
               <tr class="highlight">
-                <td><code>v0.43.0–v0.45.5</code> · <strong>Tensa 0.12 <code>tensa-qwen3-asr</code> 零 <code>unsafe</code> 底座 + Typeless 混合双模免提语音 + 异形词规范化 + 第一性原理统一中文数字 ITN（含古文无量词守卫 E5、SI 词头/钟点保护、算式中文标点保真与 35ms 快通）与数字守恒校验</strong></td>
+                <td><code>v0.43.0–v0.45.6</code> · <strong>Tensa 0.12 <code>tensa-qwen3-asr</code> 零 <code>unsafe</code> 底座 + 浏览器零卡死纯 HUD 语音预览 + Typeless 混合双模免提语音 + 异形词规范化 + 第一性原理统一中文数字 ITN（含古文无量词守卫 E5、SI 词头/钟点保护、算式中文标点保真与 35ms 快通）与数字守恒校验</strong></td>
                 <td class="num"><strong>0 额外权重</strong></td>
                 <td class="num"><strong>100 条门禁 100/100</strong></td>
                 <td class="num"><strong>反误伤 0.00% (0/27)</strong></td>
@@ -625,8 +625,24 @@ chime pack install /tmp/chime_private/personal-style.imepack</code></pre>
           <article class="release-card release-card-latest">
             <div class="release-head">
               <div class="release-meta">
-                <span class="release-tag">v0.45.5</span>
+                <span class="release-tag">v0.45.6</span>
                 <span class="release-badge-latest">最新</span>
+                <span class="release-date">2026-12-27</span>
+              </div>
+              <a class="release-link" href="https://github.com/tyrchen/chime/releases/tag/v0.45.6" target="_blank" rel="noopener">GitHub ↗</a>
+            </div>
+            <h3>浏览器语音输入零卡死（IMK/AX 死锁根治）与精确词典候选词永不消失（含负反馈环路与误抑制自动静默修复）</h3>
+            <ul class="release-list">
+              <li><strong>根治 Chrome/浏览器语音卡死与 IMK/AX 重入死锁（<code>PR #164</code>）</strong>：<code>.flagsChanged</code> 语音触发异步切出同步 <code>IMKInputSession</code> 调用栈，<code>deactivateServer</code> 严禁同步回写已失活客户端并自动将失焦语音转存剪贴板/HUD；新增 <code>ChimeBrowserClientPolicy</code> 使 Chrome/Safari/Arc/Edge/Brave/Firefox 等浏览器全程走悬浮 HUD 流式预览并单次干净上屏，同时禁查浏览器 <code>kAXValueAttribute</code> 避免触发 Blink 全页 AX 树卡顿，全量语音 IMK 调用接入 <code>ChimeSafeIMK</code> 与后台 SQLite 持久化。</li>
+              <li><strong>精确词典候选词永不消失（<code>PR #165</code>）</strong>：修复 <code>merge_route_a_candidates</code> Top-5 裁剪误删未进前 6 神经束的精确词典词（如 <code>部署</code>、<code>部属</code>）的问题，保证所有合法词典同音词始终在翻页候选中可达；送入 Route A 的 Stage-1 候选扩至 12 项。</li>
+              <li><strong>多跳负反馈环路消除与高频词误抑制自动静默迁移（<code>PR #165</code>）</strong>：支持消除 <code>部署 → 步数 → 部属 → 部署</code> 类三元/四元环路，单次偶发拒选不再剥夺高频词保护或误训练负偏置；升级 <code>cycle_cleanup_v2</code> 与 <code>consolidation v4</code>，启动即自动静默洗白历史误抑制常用词。</li>
+            </ul>
+          </article>
+
+          <article class="release-card">
+            <div class="release-head">
+              <div class="release-meta">
+                <span class="release-tag">v0.45.5</span>
                 <span class="release-date">2026-12-26</span>
               </div>
               <a class="release-link" href="https://github.com/tyrchen/chime/releases/tag/v0.45.5" target="_blank" rel="noopener">GitHub ↗</a>
