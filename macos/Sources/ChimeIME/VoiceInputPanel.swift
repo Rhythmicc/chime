@@ -152,6 +152,8 @@ public final class VoiceInputPanel: NSPanel {
     private var anchorCaret: NSRect?
     private var preferBelowCaret = true
     private var lastRenderedText = ""
+    private var lastMeasuredWidth: CGFloat = 0
+    private var lastMeasuredFullHeight: CGFloat = 24
     private var isOverflowing = false
 
     private init() {
@@ -336,6 +338,8 @@ public final class VoiceInputPanel: NSPanel {
         flashDismissTask = nil
         anchorCaret = anchor
         lastRenderedText = ""
+        lastMeasuredWidth = 0
+        lastMeasuredFullHeight = 24
         isOverflowing = false
 
         let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor.origin) }) ?? NSScreen.main
@@ -422,22 +426,34 @@ public final class VoiceInputPanel: NSPanel {
 
         let targetWidth = computePanelWidth(for: trimmed, isError: isError, loadingModel: loadingModel)
         let contentWidth = targetWidth - Self.horizontalInset * 2
+        var textLayoutDirty = false
 
         if hasText {
-            if trimmed != lastRenderedText {
+            let textChanged = trimmed != lastRenderedText
+            if textChanged {
                 lastRenderedText = trimmed
                 applyStyledTranscript(trimmed)
             }
-            let measuredHeight = measureTranscriptHeight(width: contentWidth)
-            let clampedHeight = max(24, min(Self.maxTranscriptHeight, measuredHeight))
-            transcriptHeightConstraint?.constant = clampedHeight
-            isOverflowing = measuredHeight > Self.maxTranscriptHeight + 2
+            if textChanged || abs(contentWidth - lastMeasuredWidth) > 0.5 {
+                let measuredHeight = measureTranscriptHeight(width: contentWidth)
+                lastMeasuredWidth = contentWidth
+                lastMeasuredFullHeight = measuredHeight
+                let clampedHeight = max(24, min(Self.maxTranscriptHeight, measuredHeight))
+                transcriptHeightConstraint?.constant = clampedHeight
+                isOverflowing = measuredHeight > Self.maxTranscriptHeight + 2
+                textLayoutDirty = true
+            }
         } else {
+            if !lastRenderedText.isEmpty {
+                textLayoutDirty = true
+            }
             lastRenderedText = ""
+            lastMeasuredWidth = 0
+            lastMeasuredFullHeight = 24
             isOverflowing = false
         }
 
-        relayoutAndOrderFront(width: targetWidth, hasText: hasText)
+        relayoutAndOrderFront(width: targetWidth, hasText: hasText, textLayoutDirty: textLayoutDirty)
     }
 
     public func flash(message: String, anchor: NSRect?, isError: Bool) {
@@ -468,7 +484,7 @@ public final class VoiceInputPanel: NSPanel {
             .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
         ]).width)
         let width = max(220, min(Self.expandedWidth, msgWidth + Self.horizontalInset * 2 + 12))
-        relayoutAndOrderFront(width: width, hasText: false)
+        relayoutAndOrderFront(width: width, hasText: false, textLayoutDirty: true, forceOrderFront: true)
 
         flashDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.6))
@@ -483,6 +499,8 @@ public final class VoiceInputPanel: NSPanel {
         stopPulseAnimation()
         anchorCaret = nil
         lastRenderedText = ""
+        lastMeasuredWidth = 0
+        lastMeasuredFullHeight = 24
         isOverflowing = false
         orderOut(nil)
     }
@@ -533,7 +551,12 @@ public final class VoiceInputPanel: NSPanel {
         return 24
     }
 
-    private func relayoutAndOrderFront(width: CGFloat, hasText: Bool) {
+    private func relayoutAndOrderFront(
+        width: CGFloat,
+        hasText: Bool,
+        textLayoutDirty: Bool = true,
+        forceOrderFront: Bool = false
+    ) {
         let headerHeight: CGFloat = 22
         let transcriptH = hasText ? (transcriptHeightConstraint?.constant ?? 24) : 0
         let totalHeight: CGFloat = if hasText {
@@ -548,22 +571,33 @@ public final class VoiceInputPanel: NSPanel {
             return NSRect(x: mouse.x, y: mouse.y - 18, width: 1, height: 18)
         }()
         let origin = stableOrigin(size: size, caret: caret)
-        setFrame(NSRect(origin: origin, size: size), display: true)
+        let targetFrame = NSRect(origin: origin, size: size)
+        let frameChanged = abs(frame.origin.x - targetFrame.origin.x) > 0.5
+            || abs(frame.origin.y - targetFrame.origin.y) > 0.5
+            || abs(frame.size.width - targetFrame.size.width) > 0.5
+            || abs(frame.size.height - targetFrame.size.height) > 0.5
+        if frameChanged || !isVisible {
+            setFrame(targetFrame, display: true)
+        }
 
         if hasText {
-            let contentWidth = size.width - Self.horizontalInset * 2
-            let fullHeight = max(transcriptH, measureTranscriptHeight(width: contentWidth))
-            textView.setFrameSize(NSSize(width: contentWidth, height: fullHeight))
-            scrollView.layoutSubtreeIfNeeded()
-            let maxY = max(0, fullHeight - scrollView.contentView.bounds.height)
-            scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-            updateOverflowMask(size: NSSize(width: contentWidth, height: transcriptH))
+            if textLayoutDirty || frameChanged {
+                let contentWidth = size.width - Self.horizontalInset * 2
+                let fullHeight = max(transcriptH, lastMeasuredFullHeight)
+                textView.setFrameSize(NSSize(width: contentWidth, height: fullHeight))
+                scrollView.layoutSubtreeIfNeeded()
+                let maxY = max(0, fullHeight - scrollView.contentView.bounds.height)
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+                updateOverflowMask(size: NSSize(width: contentWidth, height: transcriptH))
+            }
         } else {
             transcriptMaskHost.layer?.mask = nil
         }
 
-        orderFrontRegardless()
+        if !isVisible || forceOrderFront {
+            orderFrontRegardless()
+        }
     }
 
     private func updateOverflowMask(size: NSSize) {

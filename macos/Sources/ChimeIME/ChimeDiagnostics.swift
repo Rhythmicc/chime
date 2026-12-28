@@ -4,6 +4,86 @@ import CChimeFFI
 import Foundation
 import InputMethodKit
 
+/// Pure client compatibility policy for web browsers (Chromium/Chrome, Safari, Arc, Edge, Brave,
+/// Firefox, Vivaldi, Opera, Orion, etc.) whose multi-process Browser <-> Renderer architecture
+/// stalls or deadlocks on out-of-band `setMarkedText` floods, oversized synchronous
+/// `attributedSubstring` IPC, or Accessibility `kAXValueAttribute` DOM-tree serialization.
+public enum ChimeBrowserClientPolicy {
+    private static let exactBrowserBundleIds: Set<String> = [
+        "com.google.chrome",
+        "com.google.chrome.canary",
+        "com.google.chrome.beta",
+        "com.google.chrome.dev",
+        "org.chromium.chromium",
+        "com.apple.safari",
+        "com.apple.safaritechnologypreview",
+        "company.thebrowser.browser",
+        "company.thebrowser.dia",
+        "com.microsoft.edgemac",
+        "com.microsoft.edgemac.beta",
+        "com.microsoft.edgemac.dev",
+        "com.microsoft.edgemac.canary",
+        "com.brave.browser",
+        "com.brave.browser.beta",
+        "com.brave.browser.nightly",
+        "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition",
+        "org.mozilla.nightly",
+        "app.zen-browser.zen",
+        "com.vivaldi.vivaldi",
+        "com.operasoftware.opera",
+        "com.operasoftware.operagx",
+        "com.kagi.kagimacos",
+        "com.sigmaos.sigmaos.macos",
+        "ai.perplexity.comet",
+        "com.openai.atlas",
+    ]
+
+    private static let browserBundlePrefixes: [String] = [
+        "com.google.chrome.",
+        "com.microsoft.edgemac.",
+        "com.brave.browser.",
+        "com.operasoftware.opera",
+        "com.vivaldi.vivaldi.",
+        "org.mozilla.firefox",
+    ]
+
+    /// Returns `true` when `bundleId` identifies a web browser client.
+    public static func isBrowserBundle(_ bundleId: String) -> Bool {
+        let lower = bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        if exactBrowserBundleIds.contains(lower) {
+            return true
+        }
+        return browserBundlePrefixes.contains { lower.hasPrefix($0) }
+    }
+
+    /// Whether voice dictation should stream out-of-band `setMarkedText` inline into the host
+    /// client while recording. Browsers render live previews exclusively inside Chime's floating
+    /// HUD (`VoiceInputPanel`) and commit cleanly via `insertText` on completion, eliminating
+    /// bidirectional IMK XPC deadlocks and webpage `compositionupdate` reflow storms.
+    public static func shouldUseInlineVoicePreview(
+        livePreviewEnabled: Bool,
+        clientBundleId: String
+    ) -> Bool {
+        livePreviewEnabled && !isBrowserBundle(clientBundleId)
+    }
+
+    /// Whether `LiveContextExtractor` may inspect `kAXFocusedUIElementAttribute` and
+    /// `kAXValueAttribute` on `bundleId`. Browsers are restricted to lightweight native window
+    /// titles (`kAXTitleAttribute`) so Chime never flips Chromium into full-page
+    /// `AXMode::kWebContents` or stalls the browser main thread serializing huge DOM trees.
+    public static func shouldReadAxFocusedElementValue(for bundleId: String) -> Bool {
+        !isBrowserBundle(bundleId)
+    }
+
+    /// Maximum selection span (in UTF-16 code units) safe to fetch synchronously via IMK
+    /// `attributedSubstring(from:)` when starting voice dictation.
+    public static func maxVoiceSelectionReadUtf16(for bundleId: String) -> Int {
+        isBrowserBundle(bundleId) ? 1_000 : 4_000
+    }
+}
+
 /// Pure range planner for querying surrounding document text from an `IMKTextInput` client
 /// without probing past a self-consistent reported document length (e.g., at document end in
 /// Apple Notes TextKit 2 or legacy editors like Doit that throw `NSRangeException` on
@@ -165,6 +245,18 @@ public final class ChimeDiagnostics: @unchecked Sendable {
         lock.unlock()
     }
 
+    public func recordSlowIMKCall(api: String, bundleId: String, elapsedMs: Int) {
+        let bundle = bundleId.isEmpty ? "unknown" : bundleId
+        let entry = "\(isoTimestamp()) [\(bundle)] slow_imk:\(api) (\(elapsedMs)ms)"
+        NSLog("Chime slow IMK IPC detected: %@", entry)
+        lock.lock()
+        recentEvents.append(entry)
+        if recentEvents.count > maxEvents {
+            recentEvents.removeFirst(recentEvents.count - maxEvents)
+        }
+        lock.unlock()
+    }
+
     public func recentEventLines() -> [String] {
         lock.lock()
         let snapshot = recentEvents
@@ -265,6 +357,20 @@ public final class ChimeDiagnostics: @unchecked Sendable {
 /// host app (e.g., Apple Notes TextKit 2 or Doit) raising `NSRangeException` / XPC exceptions
 /// can never abort `IMKInputController.handle(_:client:)` or break Chinese input.
 enum ChimeSafeIMK {
+    private static let slowCallThresholdSecs: CFAbsoluteTime = 0.10
+
+    private static func recordIfSlow(api: String, startedAt: CFAbsoluteTime, client: IMKTextInput) {
+        let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
+        if elapsed >= slowCallThresholdSecs {
+            ChimeDiagnostics.shared.recordSlowIMKCall(
+                api: api,
+                bundleId: ChimeDiagnostics.shared.currentClientBundleId(),
+                elapsedMs: Int((elapsed * 1000.0).rounded())
+            )
+            _ = client
+        }
+    }
+
     private static func bundleId(of client: IMKTextInput) -> String {
         var result = ""
         var err: NSError?
@@ -278,7 +384,24 @@ enum ChimeSafeIMK {
         bundleId(of: client)
     }
 
+    static func safeWindowLevel(of client: IMKTextInput) -> Int32 {
+        var level: Int32 = 0
+        var err: NSError?
+        if !chime_objc_try({
+            level = Int32(client.windowLevel())
+        }, &err) {
+            ChimeDiagnostics.shared.recordIMKException(
+                api: "windowLevel",
+                bundleId: bundleId(of: client),
+                error: err
+            )
+            return 0
+        }
+        return level
+    }
+
     static func safeSelectedRange(of client: IMKTextInput) -> NSRange {
+        let t0 = CFAbsoluteTimeGetCurrent()
         var range = NSRange(location: NSNotFound, length: 0)
         var err: NSError?
         if !chime_objc_try({
@@ -291,10 +414,12 @@ enum ChimeSafeIMK {
             )
             return NSRange(location: NSNotFound, length: 0)
         }
+        recordIfSlow(api: "selectedRange", startedAt: t0, client: client)
         return range
     }
 
     static func safeMarkedRange(of client: IMKTextInput) -> NSRange {
+        let t0 = CFAbsoluteTimeGetCurrent()
         var range = NSRange(location: NSNotFound, length: 0)
         var err: NSError?
         if !chime_objc_try({
@@ -307,10 +432,12 @@ enum ChimeSafeIMK {
             )
             return NSRange(location: NSNotFound, length: 0)
         }
+        recordIfSlow(api: "markedRange", startedAt: t0, client: client)
         return range
     }
 
     static func safeDocumentLength(of client: IMKTextInput) -> Int? {
+        let t0 = CFAbsoluteTimeGetCurrent()
         var length = NSNotFound
         var err: NSError?
         if !chime_objc_try({
@@ -323,11 +450,13 @@ enum ChimeSafeIMK {
             )
             return nil
         }
+        recordIfSlow(api: "length", startedAt: t0, client: client)
         return (length == NSNotFound || length < 0) ? nil : length
     }
 
     static func safeAttributedSubstring(of client: IMKTextInput, range: NSRange) -> String? {
         guard range.location != NSNotFound, range.length > 0 else { return nil }
+        let t0 = CFAbsoluteTimeGetCurrent()
         var text: String?
         var err: NSError?
         if !chime_objc_try({
@@ -340,11 +469,13 @@ enum ChimeSafeIMK {
             )
             return nil
         }
+        recordIfSlow(api: "attributedSubstring", startedAt: t0, client: client)
         return text
     }
 
     static func safeLineRect(of client: IMKTextInput, characterIndex: Int) -> NSRect? {
         guard characterIndex >= 0, characterIndex != NSNotFound else { return nil }
+        let t0 = CFAbsoluteTimeGetCurrent()
         var rect = NSRect.zero
         var err: NSError?
         if !chime_objc_try({
@@ -357,6 +488,7 @@ enum ChimeSafeIMK {
             )
             return nil
         }
+        recordIfSlow(api: "attributesForCharacterIndex", startedAt: t0, client: client)
         return rect
     }
 
@@ -378,6 +510,7 @@ enum ChimeSafeIMK {
         replacementRange: NSRange,
         into client: IMKTextInput
     ) {
+        let t0 = CFAbsoluteTimeGetCurrent()
         var err: NSError?
         if !chime_objc_try({
             client.insertText(text, replacementRange: replacementRange)
@@ -387,7 +520,9 @@ enum ChimeSafeIMK {
                 bundleId: bundleId(of: client),
                 error: err
             )
+            return
         }
+        recordIfSlow(api: "insertText", startedAt: t0, client: client)
     }
 
     static func safeSetMarkedText(
@@ -396,6 +531,7 @@ enum ChimeSafeIMK {
         replacementRange: NSRange,
         into client: IMKTextInput
     ) {
+        let t0 = CFAbsoluteTimeGetCurrent()
         var err: NSError?
         if !chime_objc_try({
             client.setMarkedText(
@@ -409,7 +545,9 @@ enum ChimeSafeIMK {
                 bundleId: bundleId(of: client),
                 error: err
             )
+            return
         }
+        recordIfSlow(api: "setMarkedText", startedAt: t0, client: client)
     }
 
     /// Reads surrounding left/right context from `client` strictly within `[0, client.length()]`

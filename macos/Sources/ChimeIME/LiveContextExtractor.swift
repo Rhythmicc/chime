@@ -79,10 +79,11 @@ public final class LiveContextExtractor {
             // trigger that dialog unprompted.
             if AXIsProcessTrusted() {
                 let pid = frontApp.processIdentifier
+                let bundleId = frontApp.bundleIdentifier ?? ""
                 let chromeName = appName
                 axInFlight = true
                 Self.axQueue.async { [weak self] in
-                    let sample = Self.readFocusedContextOffMain(pid: pid)
+                    let sample = Self.readFocusedContextOffMain(pid: pid, bundleId: bundleId)
                     DispatchQueue.main.async {
                         guard let self else { return }
                         self.axInFlight = false
@@ -113,7 +114,10 @@ public final class LiveContextExtractor {
         let focusedSnippet: String?
     }
 
-    private nonisolated static func readFocusedContextOffMain(pid: pid_t) -> OffMainAXSample {
+    private nonisolated static func readFocusedContextOffMain(
+        pid: pid_t,
+        bundleId: String
+    ) -> OffMainAXSample {
         guard AXIsProcessTrusted() else {
             return OffMainAXSample(windowTitle: nil, focusedSnippet: nil)
         }
@@ -161,6 +165,15 @@ public final class LiveContextExtractor {
                     docHint = trimmed
                 }
             }
+        }
+
+        // Browsers (Chrome/Chromium, Safari, Arc, Edge, Brave, Firefox, ...) MUST NOT be queried
+        // for `kAXFocusedUIElementAttribute` / `kAXValueAttribute`: doing so activates Blink's
+        // full-page `AXMode::kWebContents` tree and forces the browser main thread + renderer to
+        // serialize huge DOM / rich-text subtrees, freezing browser tabs even after our 80 ms AX
+        // timeout returns. Native window titles above remain safe and zero-cost.
+        guard ChimeBrowserClientPolicy.shouldReadAxFocusedElementValue(for: bundleId) else {
+            return OffMainAXSample(windowTitle: windowTitle, focusedSnippet: docHint)
         }
 
         // Read focused element tail text ONLY when strictly non-secure so L1 Working Memory sees

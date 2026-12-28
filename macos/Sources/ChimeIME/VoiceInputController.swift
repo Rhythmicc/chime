@@ -60,8 +60,50 @@ public final class ChimeVoiceController {
         let committedAt: Date
     }
 
-    private var armedTarget: (key: ObjectIdentifier, client: IMKTextInput, caret: NSRect)?
-    private var target: (key: ObjectIdentifier, client: IMKTextInput)?
+    /// Weakly binds an active voice dictation session to a live `IMKTextInput` client so a
+    /// deactivated or destroyed XPC proxy is never retained or written to.
+    private final class VoiceTargetBinding {
+        let controllerKey: ObjectIdentifier
+        weak var clientObject: AnyObject?
+        let bundleId: String
+        var caret: NSRect
+        let initialSelection: NSRange
+        let initialDocumentLength: Int?
+        var deactivatedWhileHeld: Bool = false
+
+        init(
+            controllerKey: ObjectIdentifier,
+            clientObject: AnyObject?,
+            bundleId: String,
+            caret: NSRect,
+            initialSelection: NSRange,
+            initialDocumentLength: Int?
+        ) {
+            self.controllerKey = controllerKey
+            self.clientObject = clientObject
+            self.bundleId = bundleId
+            self.caret = caret
+            self.initialSelection = initialSelection
+            self.initialDocumentLength = initialDocumentLength
+        }
+
+        var liveClient: IMKTextInput? {
+            guard !deactivatedWhileHeld else { return nil }
+            return clientObject as? IMKTextInput
+        }
+    }
+
+    private var armedTarget: VoiceTargetBinding?
+    private var target: VoiceTargetBinding?
+    /// Monotonic token invalidating any in-flight off-main post-processing if a new dictation
+    /// starts, cancels, or loses focus before delivery completes.
+    private var finalizeGeneration: UInt64 = 0
+    /// Strictly `@MainActor`-owned delivery context awaiting an off-main polish or intent check.
+    private var pendingDelivery: PendingDeliveryContext?
+    private static let postProcessQueue = DispatchQueue(
+        label: "app.tyrchen.chime.voice.postprocess",
+        qos: .userInitiated
+    )
     /// Active clipboard-fallback dictation session (no focused text input; copies result to pasteboard, #23).
     private var activeClipboardMode = false
     /// Active session initiated via local DistributedNotification / CLI IPC (`--voice-start`, #36).
@@ -86,7 +128,7 @@ public final class ChimeVoiceController {
 
     private struct ActiveRewriteSession {
         let controllerKey: ObjectIdentifier
-        let client: IMKTextInput
+        weak var clientObject: AnyObject?
         let originalRange: NSRange
         let originalText: String
         let anchorCaret: NSRect
@@ -94,6 +136,10 @@ public final class ChimeVoiceController {
         var latestInstruction: String
         var latestOutput: String
         var history: [RewriteFollowUpTurn]
+
+        var client: IMKTextInput? {
+            clientObject as? IMKTextInput
+        }
     }
     private var activeRewriteSession: ActiveRewriteSession?
     private var rewriteFollowUpArmed = false
@@ -168,8 +214,13 @@ public final class ChimeVoiceController {
         }
     }
 
-    /// Classifies `(selectedText, utterance)` via the shared Rust deterministic router.
-    private func shouldRouteToRewrite(selectedText: String, utterance: String, explicit: Bool) -> Bool {
+    /// Classifies `(selectedText, utterance)` via the shared Rust router (safe to call off
+    /// `@MainActor` so the optional `rewrite-worker.sock` RPC never blocks `IMKServer`).
+    private nonisolated static func classifySelectionIntent(
+        selectedText: String,
+        utterance: String,
+        explicit: Bool
+    ) -> Bool {
         selectedText.withCString { selC in
             utterance.withCString { uttC in
                 chime_classify_selection_intent(selC, uttC, explicit) == 1
@@ -256,14 +307,24 @@ public final class ChimeVoiceController {
         rewriteFollowUpArmed = false
         RewritePreviewPanel.shared.dismiss()
 
-        let currentSel = session.client.selectedRange()
+        guard let client = session.client,
+              ChimeEngineBridge.shared.isControllerActive(session.controllerKey)
+        else {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(finalText, forType: .string)
+            StatusToastPanel.shared.show(badge: "输入框已失焦，改写结果已复制到剪贴板", caretRect: session.anchorCaret)
+            return
+        }
+
+        let currentSel = ChimeSafeIMK.safeSelectedRange(of: client)
         let currentSelectedText = (currentSel.location != NSNotFound && currentSel.length > 0)
-            ? session.client.attributedSubstring(from: currentSel)?.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            ? ChimeSafeIMK.safeAttributedSubstring(of: client, range: currentSel)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             : nil
 
         // Three-tuple WYSIWYG safety verification: refuse to overwrite if selection moved or changed!
         if currentSel == session.originalRange && currentSelectedText == session.originalText {
-            session.client.insertText(finalText, replacementRange: session.originalRange)
+            ChimeSafeIMK.safeInsertText(finalText, replacementRange: session.originalRange, into: client)
             ChimeEngineBridge.shared.recordVoiceCommit(controllerKey: session.controllerKey, committed: finalText)
         } else {
             NSPasteboard.general.clearContents()
@@ -281,7 +342,15 @@ public final class ChimeVoiceController {
         activeRewriteSession = nil
         rewriteFollowUpArmed = false
         RewritePreviewPanel.shared.dismiss()
-        insertTextSafely(session.rawSpokenText, into: session.client)
+        if let client = session.client,
+           ChimeEngineBridge.shared.isControllerActive(session.controllerKey)
+        {
+            insertTextSafely(session.rawSpokenText, into: client)
+        } else {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(session.rawSpokenText, forType: .string)
+            StatusToastPanel.shared.show(badge: "输入框已失焦，语音内容已复制到剪贴板", caretRect: session.anchorCaret)
+        }
         if session.originalText.utf16.count <= 80 {
             ChimeEngineBridge.shared.recordVoiceCorrection(
                 controllerKey: session.controllerKey,
@@ -432,7 +501,11 @@ public final class ChimeVoiceController {
         case .recording:
             if keyCode == Self.escKeyCode {
                 holdDisarmed = true
-                cancelSession()
+                // Defer teardown off the synchronous `IMKInputController.handle(_:client:)` stack
+                // so clearing marked text never re-enters a waiting Chromium/AppKit client.
+                DispatchQueue.main.async { [weak self] in
+                    self?.cancelSession()
+                }
             } else if keyCode == Self.tabKeyCode,
                       activeSelectedText != nil,
                       RewriteManager.shared.installedPackDirectory() != nil
@@ -447,11 +520,15 @@ public final class ChimeVoiceController {
         case .finishing:
             if keyCode == Self.escKeyCode {
                 holdDisarmed = true
-                cancelSession()
+                DispatchQueue.main.async { [weak self] in
+                    self?.cancelSession()
+                }
                 return true
             }
             guard !IsSecureEventInputEnabled(), ChimeEngineBridge.shared.currentConfig.voice.enabled else {
-                cancelSession()
+                DispatchQueue.main.async { [weak self] in
+                    self?.cancelSession()
+                }
                 return false
             }
             let latest = handle.flatMap { snapshot($0) }
@@ -497,36 +574,153 @@ public final class ChimeVoiceController {
         cancelArming()
     }
 
+    /// Re-binds an active recording session after a transient Chromium/Electron focus bounce
+    /// where `deactivateServer` paused client writes while the physical hotkey stayed held.
+    public func controllerActivated(
+        _ key: ObjectIdentifier,
+        clientObject: AnyObject?,
+        bundleId: String
+    ) {
+        guard phase == .recording || phase == .finishing,
+              let existing = target,
+              existing.deactivatedWhileHeld,
+              let clientObject
+        else {
+            return
+        }
+        target = VoiceTargetBinding(
+            controllerKey: key,
+            clientObject: clientObject,
+            bundleId: bundleId.isEmpty ? existing.bundleId : bundleId,
+            caret: existing.caret,
+            initialSelection: NSRange(location: NSNotFound, length: 0),
+            initialDocumentLength: nil
+        )
+        hasMarkedText = false
+        voiceLog.info("re-bound active voice target after transient focus reactivation")
+    }
+
     public func controllerDeactivated(_ key: ObjectIdentifier) {
         cancelArming()
-        if let target, target.key == key, phase != .idle {
-            // Transient focus/popover redraws in Chromium/Electron/WebViews can fire
-            // `deactivateServer` while the user is STILL physically holding `Fn`. Never cut off
-            // active recording mid-sentence when the physical hotkey is still held!
-            if phase == .recording, let spec = activeSpec {
-                let cgRaw = UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)
-                let held = NSEvent.ModifierFlags(rawValue: cgRaw)
-                if spec.isDown(keyCode: 0, flags: held, hardwareRawFlags: cgRaw, previousDown: true) {
-                    voiceLog.info("ignoring transient controllerDeactivated while hotkey still held")
-                    return
-                }
+        guard let target, target.controllerKey == key, phase != .idle else { return }
+
+        // Transient focus/popover redraws in Chromium/Electron/WebViews can fire
+        // `deactivateServer` while the user is STILL physically holding `Fn`. Pause ALL client
+        // XPC writes immediately (never write to a deactivated client!), while keeping recording
+        // alive in the floating HUD so a transient re-activation can re-bind cleanly.
+        if phase == .recording, !activeHandsFree, !activeIpcDriven, let spec = activeSpec {
+            let cgRaw = UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)
+            let held = NSEvent.ModifierFlags(rawValue: cgRaw)
+            if spec.isDown(keyCode: 0, flags: held, hardwareRawFlags: cgRaw, previousDown: true) {
+                target.deactivatedWhileHeld = true
+                hasMarkedText = false
+                voiceLog.info("pausing client writes on transient controllerDeactivated while hotkey still held")
+                return
             }
-            // Preserve recognized text on genuine focus loss instead of silently dropping it.
-            let latest = handle.flatMap { snapshot($0) }
-            if let chunks = latest?.commit_chunks, !chunks.isEmpty {
-                commitRollingChunks(chunks)
+        }
+
+        // CRITICAL: NEVER invoke `client.insertText` / `setMarkedText` / `selectedRange`
+        // synchronously inside `IMKInputController.deactivateServer(_:)` — Chromium's
+        // `RenderWidgetHostViewCocoa` is mid-deactivation and re-entrant IMK XPC deadlocks the
+        // browser main thread. Rescue any recognized text strictly in-process to clipboard + HUD.
+        let latest = handle.flatMap { snapshot($0) }
+        var rescuedUncommitted = ""
+        if let chunks = latest?.commit_chunks {
+            for chunk in chunks where !chunk.isEmpty {
+                rescuedUncommitted = joinSegment(rescuedUncommitted, chunk)
             }
-            let rescue = !(latest?.text.isEmpty ?? true) ? latest?.text : (lastText.isEmpty ? nil : lastText)
-            if let handle {
-                chime_voice_cancel(handle)
-            }
-            currentStopReason = "focus_lost"
-            endSession(
-                commit: rescue,
-                error: nil,
-                limitReached: latest?.limit_reached ?? false,
-                debugTrace: latest?.debug
+        }
+        let tail = !(latest?.text.isEmpty ?? true) ? (latest?.text ?? "") : lastText
+        if !tail.isEmpty {
+            rescuedUncommitted = joinSegment(rescuedUncommitted, tail)
+        }
+        if let handle {
+            chime_voice_cancel(handle)
+        }
+        abortSessionForFocusLoss(
+            rescuedUncommitted: rescuedUncommitted,
+            debugTrace: latest?.debug
+        )
+    }
+
+    /// Tears down an active session on genuine focus loss with ZERO IMK XPC back into the
+    /// deactivating host app, rescuing any uncommitted transcript to the pasteboard so nothing is
+    /// silently lost.
+    private func abortSessionForFocusLoss(
+        rescuedUncommitted: String,
+        debugTrace: VoiceDebugTraceDTO?
+    ) {
+        finalizeGeneration &+= 1
+        pendingDelivery = nil
+        postRollStopTask?.cancel()
+        postRollStopTask = nil
+        pollTask?.cancel()
+        pollTask = nil
+        capture.stop()
+        if let handle {
+            chime_voice_end(handle)
+        }
+        let targetKey = target?.controllerKey
+        let priorCommitted = sessionCommittedText
+        let prevCommit = activePrevCommit
+        let caretBefore = activeCaretRect
+        let nativeWritten = activeNativeWritten
+
+        pendingReArmSpec = nil
+        finishStartedAt = nil
+        missedHoldPollCount = 0
+        currentStopReason = "fn_up"
+        target = nil
+        activeClipboardMode = false
+        activeIpcDriven = false
+        activeHandsFree = false
+        pressStartedAt = nil
+        hadActivityDuringPress = false
+        activeSpec = nil
+        activePrevCommit = nil
+        activeSelectedText = nil
+        activeSelectedRange = nil
+        activeExplicitRewrite = false
+        activeNativeWritten = false
+        hasMarkedText = false
+        lastText = ""
+        lastReplacePrev = false
+        sessionCommittedText = ""
+        phase = .idle
+
+        let trimmedRescue = rescuedUncommitted.trimmingCharacters(in: .whitespacesAndNewlines)
+        let voiceCfg = ChimeEngineBridge.shared.currentConfig.voice
+        let cleanedRescue: String = if !trimmedRescue.isEmpty && voiceCfg.output_style != "raw" && nativeWritten {
+            ChimeEngineBridge.shared.polishVoiceTranscript(
+                controllerKey: targetKey,
+                transcript: trimmedRescue,
+                nativeWritten: true
             )
+        } else {
+            trimmedRescue
+        }
+        let full = joinSegment(priorCommitted, cleanedRescue)
+        emitFlightRecorderLog(
+            controllerKey: targetKey,
+            stopReason: "focus_lost",
+            prevCommit: prevCommit?.text ?? "",
+            finalText: full,
+            debugTrace: debugTrace
+        )
+        if !full.isEmpty {
+            lastCompletedTranscript = full
+        }
+        if !cleanedRescue.isEmpty {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(cleanedRescue, forType: .string)
+            VoiceInputPanel.shared.flash(
+                message: "焦点切换，已识别内容已复制到剪贴板（\(cleanedRescue.count) 字）",
+                anchor: caretBefore,
+                isError: false
+            )
+        } else {
+            VoiceInputPanel.shared.dismiss()
         }
     }
 
@@ -567,7 +761,14 @@ public final class ChimeVoiceController {
         // already reset `phase` back to `.idle` — do not arm a stale timer!
         guard phase == .arming else { return }
         if let active = check.target {
-            armedTarget = (active.key, active.client, active.caret)
+            armedTarget = VoiceTargetBinding(
+                controllerKey: active.key,
+                clientObject: active.client as AnyObject,
+                bundleId: active.bundleId,
+                caret: active.caret,
+                initialSelection: active.selection,
+                initialDocumentLength: active.documentLength
+            )
         } else if voiceCfg.allow_clipboard_fallback || check.blockReason == "no_live_caret" {
             // Defer final target verification until threshold expiry: gives newly clicked
             // Electron/WebView editors 80–160 ms to publish a live caret without losing audio
@@ -648,15 +849,25 @@ public final class ChimeVoiceController {
     }
 
     private func startRecording(_ spec: VoiceHotkeySpec, ipcDriven: Bool = false, handsFree: Bool = false) {
+        finalizeGeneration &+= 1
+        pendingDelivery = nil
         let config = ChimeEngineBridge.shared.currentConfig.voice
-        let active: (key: ObjectIdentifier, client: IMKTextInput, caret: NSRect)?
-        if let cached = armedTarget {
+        let active: VoiceTargetBinding?
+        if let cached = armedTarget, cached.liveClient != nil {
             active = cached
             armedTarget = nil
         } else {
+            armedTarget = nil
             let check = ChimeEngineBridge.shared.editableVoiceClient()
             if let fresh = check.target {
-                active = (fresh.key, fresh.client, fresh.caret)
+                active = VoiceTargetBinding(
+                    controllerKey: fresh.key,
+                    clientObject: fresh.client as AnyObject,
+                    bundleId: fresh.bundleId,
+                    caret: fresh.caret,
+                    initialSelection: fresh.selection,
+                    initialDocumentLength: fresh.documentLength
+                )
             } else if config.allow_clipboard_fallback {
                 active = nil
             } else {
@@ -739,22 +950,31 @@ public final class ChimeVoiceController {
         let surroundingText: String
         let selectedText: String?
         let eligiblePrev: RecentVoiceCommit?
-        if let active {
-            let selRange = active.client.selectedRange()
-            surroundingText = Self.readSurroundingContext(client: active.client, selection: selRange)
-            selectedText = if selRange.location != NSNotFound && selRange.length > 0 && selRange.length <= 4_000 {
-                active.client.attributedSubstring(from: selRange)?.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let active, let activeClient = active.liveClient {
+            let selRange = (active.initialSelection.location != NSNotFound)
+                ? active.initialSelection
+                : ChimeSafeIMK.safeSelectedRange(of: activeClient)
+            surroundingText = Self.readSurroundingContext(
+                client: activeClient,
+                selection: selRange,
+                documentLength: active.initialDocumentLength,
+                bundleId: active.bundleId
+            )
+            let maxSelUtf16 = ChimeBrowserClientPolicy.maxVoiceSelectionReadUtf16(for: active.bundleId)
+            selectedText = if selRange.location != NSNotFound && selRange.length > 0 && selRange.length <= maxSelUtf16 {
+                ChimeSafeIMK.safeAttributedSubstring(of: activeClient, range: selRange)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
             } else {
                 nil
             }
             activeSelectedRange = (selRange.location != NSNotFound && selRange.length > 0) ? selRange : nil
             eligiblePrev = if selectedText?.isEmpty != false,
                 let recent = lastVoiceCommit,
-                recent.controllerKey == active.key,
+                recent.controllerKey == active.controllerKey,
                 Date().timeIntervalSince(recent.committedAt) <= 25.0,
                 recent.utf16Length > 0,
                 recent.utf16Length <= 160,
-                Self.verifyPreviousCommitIntact(client: active.client, selection: selRange, recent: recent)
+                Self.verifyPreviousCommitIntact(client: activeClient, selection: selRange, recent: recent)
             {
                 recent
             } else {
@@ -772,7 +992,7 @@ public final class ChimeVoiceController {
 
         let biasPrompt = config.context_biasing
             ? ChimeEngineBridge.shared.voiceBiasPrompt(
-                controllerKey: active?.key,
+                controllerKey: active?.controllerKey,
                 surroundingText: surroundingText
             )
             : ""
@@ -814,8 +1034,8 @@ public final class ChimeVoiceController {
         }
 
         if let active {
-            ChimeEngineBridge.shared.discardCompositionForVoice(controllerKey: active.key)
-            target = (active.key, active.client)
+            ChimeEngineBridge.shared.discardCompositionForVoice(controllerKey: active.controllerKey)
+            target = active
         } else {
             target = nil
         }
@@ -861,24 +1081,30 @@ public final class ChimeVoiceController {
         }
     }
 
-    private static func readSurroundingContext(client: IMKTextInput, selection: NSRange) -> String {
-        guard selection.location != NSNotFound else { return "" }
-        let leftStart = max(0, selection.location - 200)
-        let leftLen = selection.location - leftStart
+    private static func readSurroundingContext(
+        client: IMKTextInput,
+        selection: NSRange,
+        documentLength: Int?,
+        bundleId: String
+    ) -> String {
+        let isBrowser = ChimeBrowserClientPolicy.isBrowserBundle(bundleId)
+        guard let plan = ChimeSurroundingRange.compute(
+            selection: selection,
+            documentLength: documentLength,
+            leftLimit: isBrowser ? 120 : 200,
+            rightLimit: isBrowser ? 0 : 60
+        ) else {
+            return ""
+        }
         var combined = ""
-        if leftLen > 0,
-           let left = ChimeSafeIMK.safeAttributedSubstring(
-               of: client,
-               range: NSRange(location: leftStart, length: leftLen)
-           )
+        if let leftRange = plan.leftRange,
+           let left = ChimeSafeIMK.safeAttributedSubstring(of: client, range: leftRange)
         {
             combined.append(left)
         }
-        let rightStart = selection.location + selection.length
-        if let right = ChimeSafeIMK.safeAttributedSubstring(
-            of: client,
-            range: NSRange(location: rightStart, length: 60)
-        ) {
+        if let rightRange = plan.rightRange,
+           let right = ChimeSafeIMK.safeAttributedSubstring(of: client, range: rightRange)
+        {
             if !combined.isEmpty && !right.isEmpty {
                 combined.append(" ")
             }
@@ -990,7 +1216,11 @@ public final class ChimeVoiceController {
     private func insertTextSafely(_ text: String, into client: IMKTextInput) {
         let pieces = Self.chunkTextForIMK(text)
         for piece in pieces where !piece.isEmpty {
-            client.insertText(piece, replacementRange: NSRange(location: NSNotFound, length: 0))
+            ChimeSafeIMK.safeInsertText(
+                piece,
+                replacementRange: NSRange(location: NSNotFound, length: 0),
+                into: client
+            )
             hasMarkedText = false
         }
     }
@@ -999,22 +1229,25 @@ public final class ChimeVoiceController {
         guard target != nil || activeClipboardMode else { return }
         let voiceCfg = ChimeEngineBridge.shared.currentConfig.voice
         for rawChunk in chunks where !rawChunk.isEmpty {
-            let polished: String = if voiceCfg.output_style != "raw" {
+            let polished: String = if voiceCfg.output_style != "raw" && activeNativeWritten {
                 ChimeEngineBridge.shared.polishVoiceTranscript(
-                    controllerKey: target?.key,
+                    controllerKey: target?.controllerKey,
                     transcript: rawChunk,
-                    nativeWritten: activeNativeWritten
+                    nativeWritten: true
                 )
             } else {
                 rawChunk
             }
             guard !polished.isEmpty else { continue }
-            if let target {
+            if let target,
+               let client = target.liveClient,
+               ChimeEngineBridge.shared.isControllerActive(target.controllerKey)
+            {
                 let needsLeadingSpace = !sessionCommittedText.isEmpty
                     && sessionCommittedText.last.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
                     && polished.first.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
                 let toInsert = needsLeadingSpace ? " \(polished)" : polished
-                insertTextSafely(toInsert, into: target.client)
+                insertTextSafely(toInsert, into: client)
             }
             sessionCommittedText = joinSegment(sessionCommittedText, polished)
             lastCompletedTranscript = sessionCommittedText
@@ -1079,6 +1312,27 @@ public final class ChimeVoiceController {
         }
     }
 
+    private struct PendingDeliveryContext {
+        let generation: UInt64
+        let targetBinding: VoiceTargetBinding?
+        let priorCommitted: String
+        let prevCommit: RecentVoiceCommit?
+        let selectedBefore: String?
+        let selectedRangeBefore: NSRange?
+        let caretBefore: NSRect
+        let explicitRewrite: Bool
+        let wasClipboardMode: Bool
+        let pendingSpec: VoiceHotkeySpec?
+        let stopReason: String
+        let replacePrev: Bool
+        let hadTextInput: Bool
+        let error: String?
+        let limitReached: Bool
+        let debugTrace: VoiceDebugTraceDTO?
+        let hadMarkedOnEntry: Bool
+        let followUpArmed: Bool
+    }
+
     private func endSession(
         commit text: String?,
         replacePrev: Bool = false,
@@ -1087,14 +1341,19 @@ public final class ChimeVoiceController {
         limitReached: Bool,
         debugTrace: VoiceDebugTraceDTO? = nil
     ) {
+        finalizeGeneration &+= 1
+        pendingDelivery = nil
+        let capturedGen = finalizeGeneration
+        postRollStopTask?.cancel()
+        postRollStopTask = nil
         pollTask?.cancel()
         pollTask = nil
         capture.stop()
         if let handle {
             chime_voice_end(handle)
         }
-        let targetKey = target?.key
-        let client = target?.client
+        let targetBinding = target
+        let targetKey = targetBinding?.controllerKey
         let priorCommitted = sessionCommittedText
         let prevCommit = activePrevCommit
         let selectedBefore = activeSelectedText
@@ -1106,6 +1365,9 @@ public final class ChimeVoiceController {
         let pendingSpec = pendingReArmSpec
         let finishStart = finishStartedAt
         let stopReason = limitReached ? "limit_reached" : (error != nil ? "audio_error" : (noop ? "noop" : currentStopReason))
+        let hadMarkedOnEntry = hasMarkedText
+        let followUpArmed = rewriteFollowUpArmed
+
         pendingReArmSpec = nil
         finishStartedAt = nil
         missedHoldPollCount = 0
@@ -1122,7 +1384,13 @@ public final class ChimeVoiceController {
         activeSelectedRange = nil
         activeExplicitRewrite = false
         activeNativeWritten = false
+        rewriteFollowUpArmed = false
+        hasMarkedText = false
+        lastText = ""
+        lastReplacePrev = false
+        sessionCommittedText = ""
         phase = .idle
+
         // Never let a missed macOS `.flagsChanged` key-up leave `holdDisarmed = true` and silently
         // swallow the next `Fn` press once the physical hotkey is already released.
         let activeHotkeySpec = VoiceHotkeySpec.spec(for: ChimeEngineBridge.shared.currentConfig.voice.hotkey)
@@ -1148,17 +1416,18 @@ public final class ChimeVoiceController {
                 finalText: "",
                 debugTrace: debugTrace
             )
-            if let client, hasMarkedText {
-                client.setMarkedText(
+            if let client = targetBinding?.liveClient,
+               let targetKey,
+               ChimeEngineBridge.shared.isControllerActive(targetKey),
+               hadMarkedOnEntry
+            {
+                ChimeSafeIMK.safeSetMarkedText(
                     "",
                     selectionRange: NSRange(location: 0, length: 0),
-                    replacementRange: NSRange(location: NSNotFound, length: 0)
+                    replacementRange: NSRange(location: NSNotFound, length: 0),
+                    into: client
                 )
             }
-            hasMarkedText = false
-            lastText = ""
-            lastReplacePrev = false
-            sessionCommittedText = ""
             VoiceInputPanel.shared.dismiss()
             if let pendingSpec {
                 resumePendingReArm(pendingSpec)
@@ -1166,42 +1435,169 @@ public final class ChimeVoiceController {
             return
         }
 
+        let ctx = PendingDeliveryContext(
+            generation: capturedGen,
+            targetBinding: targetBinding,
+            priorCommitted: priorCommitted,
+            prevCommit: prevCommit,
+            selectedBefore: selectedBefore,
+            selectedRangeBefore: selectedRangeBefore,
+            caretBefore: caretBefore,
+            explicitRewrite: explicitRewrite,
+            wasClipboardMode: wasClipboardMode,
+            pendingSpec: pendingSpec,
+            stopReason: stopReason,
+            replacePrev: replacePrev,
+            hadTextInput: text != nil,
+            error: error,
+            limitReached: limitReached,
+            debugTrace: debugTrace,
+            hadMarkedOnEntry: hadMarkedOnEntry,
+            followUpArmed: followUpArmed
+        )
+
         let rawCommitted = text ?? ""
         let voiceCfg = ChimeEngineBridge.shared.currentConfig.voice
+        let hasRewritePack = RewriteManager.shared.installedPackDirectory() != nil
+        let needsOffMainPolish = !rawCommitted.isEmpty && voiceCfg.output_style != "raw" && !nativeWritten
+        let needsOffMainRewriteIntent = priorCommitted.isEmpty
+            && !rawCommitted.isEmpty
+            && hasRewritePack
+            && !followUpArmed
+            && !explicitRewrite
+            && selectedBefore?.isEmpty == false
+            && selectedRangeBefore != nil
+            && targetBinding?.liveClient != nil
+
+        // Keep `@MainActor` 100% non-blocking: offload legacy `BI-12L` synchronous polish and
+        // optional `rewrite-worker.sock` intent RPC (up to 1.2 s timeout) to a background queue,
+        // while keeping the common Wave 3+/5+ fast path synchronous (< 0.1 ms, zero hop latency).
+        // `pendingDelivery` stays strictly on `@MainActor` so non-Sendable client bindings never
+        // cross actor boundaries.
+        if needsOffMainPolish {
+            pendingDelivery = ctx
+            ChimeEngineBridge.shared.polishVoiceTranscriptAsync(
+                controllerKey: targetKey,
+                transcript: rawCommitted,
+                nativeWritten: false
+            ) { [weak self] polished in
+                guard let self, self.finalizeGeneration == capturedGen else { return }
+                if needsOffMainRewriteIntent, let selText = selectedBefore, !polished.isEmpty {
+                    Self.postProcessQueue.async { [weak self] in
+                        let isRewrite = Self.classifySelectionIntent(
+                            selectedText: selText,
+                            utterance: polished,
+                            explicit: false
+                        )
+                        DispatchQueue.main.async {
+                            guard let self,
+                                  self.finalizeGeneration == capturedGen,
+                                  let pending = self.pendingDelivery
+                            else {
+                                return
+                            }
+                            self.pendingDelivery = nil
+                            self.deliverFinalizedUtterance(
+                                committed: polished,
+                                classifiedAsRewrite: isRewrite,
+                                ctx: pending
+                            )
+                        }
+                    }
+                } else if let pending = self.pendingDelivery {
+                    self.pendingDelivery = nil
+                    self.deliverFinalizedUtterance(
+                        committed: polished,
+                        classifiedAsRewrite: explicitRewrite,
+                        ctx: pending
+                    )
+                }
+            }
+            return
+        }
+
         let committed: String = if !rawCommitted.isEmpty && voiceCfg.output_style != "raw" {
             ChimeEngineBridge.shared.polishVoiceTranscript(
                 controllerKey: targetKey,
                 transcript: rawCommitted,
-                nativeWritten: nativeWritten
+                nativeWritten: true
             )
         } else {
             rawCommitted
         }
-        let loggedFinal = joinSegment(priorCommitted, committed)
+
+        if needsOffMainRewriteIntent, let selText = selectedBefore, !committed.isEmpty {
+            pendingDelivery = ctx
+            Self.postProcessQueue.async { [weak self] in
+                let isRewrite = Self.classifySelectionIntent(
+                    selectedText: selText,
+                    utterance: committed,
+                    explicit: false
+                )
+                DispatchQueue.main.async {
+                    guard let self,
+                          self.finalizeGeneration == capturedGen,
+                          let pending = self.pendingDelivery
+                    else {
+                        return
+                    }
+                    self.pendingDelivery = nil
+                    self.deliverFinalizedUtterance(
+                        committed: committed,
+                        classifiedAsRewrite: isRewrite,
+                        ctx: pending
+                    )
+                }
+            }
+            return
+        }
+
+        deliverFinalizedUtterance(
+            committed: committed,
+            classifiedAsRewrite: explicitRewrite,
+            ctx: ctx
+        )
+    }
+
+    private func deliverFinalizedUtterance(
+        committed: String,
+        classifiedAsRewrite: Bool,
+        ctx: PendingDeliveryContext
+    ) {
+        let targetKey = ctx.targetBinding?.controllerKey
+        let targetBundleId = ctx.targetBinding?.bundleId ?? ""
+        let liveClient: IMKTextInput? = if let binding = ctx.targetBinding,
+                                           let client = binding.liveClient,
+                                           ChimeEngineBridge.shared.isControllerActive(binding.controllerKey)
+        {
+            client
+        } else {
+            nil
+        }
+
+        let loggedFinal = joinSegment(ctx.priorCommitted, committed)
         emitFlightRecorderLog(
             controllerKey: targetKey,
-            stopReason: stopReason,
-            prevCommit: prevCommit?.text ?? "",
+            stopReason: ctx.stopReason,
+            prevCommit: ctx.prevCommit?.text ?? "",
             finalText: loggedFinal,
-            debugTrace: debugTrace
+            debugTrace: ctx.debugTrace
         )
 
-        let isInPlaceReplace = replacePrev && prevCommit != nil && priorCommitted.isEmpty
+        let isInPlaceReplace = ctx.replacePrev && ctx.prevCommit != nil && ctx.priorCommitted.isEmpty
         var deletedPrevious = false
 
         // Offline Selected-Text Voice Rewrite (`DES-370 §2.2–2.3`):
         // Route into the non-activating floating `RewritePreviewPanel` when a Rewrite Pack is
         // installed and either (a) this is a follow-up refinement on an open preview, or (b) text
-        // is selected and the deterministic Rust intent router classifies `committed` as a rewrite
-        // command (strictly preserving classic Selection-as-Replace for short typo replacements!).
-        if priorCommitted.isEmpty,
+        // is selected and the intent router classifies `committed` as a rewrite command.
+        if ctx.priorCommitted.isEmpty,
            !committed.isEmpty,
            RewriteManager.shared.installedPackDirectory() != nil,
-           let client,
+           let client = liveClient,
            let targetKey
         {
-            if rewriteFollowUpArmed, var followUp = activeRewriteSession {
-                rewriteFollowUpArmed = false
+            if ctx.followUpArmed, var followUp = activeRewriteSession {
                 if !followUp.latestOutput.isEmpty {
                     followUp.history.append(
                         RewriteFollowUpTurn(instruction: followUp.latestInstruction, response: followUp.latestOutput)
@@ -1212,29 +1608,29 @@ public final class ChimeVoiceController {
                 followUp.rawSpokenText = committed
                 activeRewriteSession = followUp
                 VoiceInputPanel.shared.dismiss()
-                if hasMarkedText {
-                    client.setMarkedText(
+                if ctx.hadMarkedOnEntry {
+                    ChimeSafeIMK.safeSetMarkedText(
                         "",
                         selectionRange: NSRange(location: 0, length: 0),
-                        replacementRange: NSRange(location: NSNotFound, length: 0)
+                        replacementRange: NSRange(location: NSNotFound, length: 0),
+                        into: client
                     )
-                    hasMarkedText = false
                 }
                 launchRewritePreview(session: followUp)
                 return
             }
 
-            if let selText = selectedBefore,
+            if let selText = ctx.selectedBefore,
                !selText.isEmpty,
-               let selRange = selectedRangeBefore,
-               shouldRouteToRewrite(selectedText: selText, utterance: committed, explicit: explicitRewrite)
+               let selRange = ctx.selectedRangeBefore,
+               classifiedAsRewrite
             {
                 let session = ActiveRewriteSession(
                     controllerKey: targetKey,
-                    client: client,
+                    clientObject: client as AnyObject,
                     originalRange: selRange,
                     originalText: selText,
-                    anchorCaret: caretBefore,
+                    anchorCaret: ctx.caretBefore,
                     rawSpokenText: committed,
                     latestInstruction: committed,
                     latestOutput: "",
@@ -1242,31 +1638,31 @@ public final class ChimeVoiceController {
                 )
                 activeRewriteSession = session
                 VoiceInputPanel.shared.dismiss()
-                if hasMarkedText {
-                    client.setMarkedText(
+                if ctx.hadMarkedOnEntry {
+                    ChimeSafeIMK.safeSetMarkedText(
                         "",
                         selectionRange: NSRange(location: 0, length: 0),
-                        replacementRange: NSRange(location: NSNotFound, length: 0)
+                        replacementRange: NSRange(location: NSNotFound, length: 0),
+                        into: client
                     )
-                    hasMarkedText = false
                 }
                 launchRewritePreview(session: session)
                 return
             }
         }
-        rewriteFollowUpArmed = false
 
-        if let client {
-            if isInPlaceReplace, let prev = prevCommit {
-                if hasMarkedText {
-                    client.setMarkedText(
+        let isBrowserClient = ChimeBrowserClientPolicy.isBrowserBundle(targetBundleId)
+        if let client = liveClient {
+            if isInPlaceReplace, let prev = ctx.prevCommit {
+                if ctx.hadMarkedOnEntry {
+                    ChimeSafeIMK.safeSetMarkedText(
                         "",
                         selectionRange: NSRange(location: 0, length: 0),
-                        replacementRange: NSRange(location: NSNotFound, length: 0)
+                        replacementRange: NSRange(location: NSNotFound, length: 0),
+                        into: client
                     )
-                    hasMarkedText = false
                 }
-                let curSel = client.selectedRange()
+                let curSel = ChimeSafeIMK.safeSelectedRange(of: client)
                 if curSel.location != NSNotFound && curSel.location >= prev.utf16Length {
                     let (dropUtf16, insertSuffix) = Self.minimalSuffixEdit(from: prev.text, to: committed)
                     if dropUtf16 > 0 || !insertSuffix.isEmpty {
@@ -1274,7 +1670,7 @@ public final class ChimeVoiceController {
                             location: curSel.location - dropUtf16,
                             length: dropUtf16
                         )
-                        client.insertText(insertSuffix, replacementRange: replaceRange)
+                        ChimeSafeIMK.safeInsertText(insertSuffix, replacementRange: replaceRange, into: client)
                     }
                     ChimeEngineBridge.shared.recordVoiceCorrection(
                         controllerKey: targetKey,
@@ -1286,13 +1682,13 @@ public final class ChimeVoiceController {
                         deletedPrevious = true
                     } else {
                         lastCompletedTranscript = committed
-                        let afterSel = client.selectedRange()
+                        let afterLoc = isBrowserClient ? NSNotFound : ChimeSafeIMK.safeSelectedRange(of: client).location
                         if let targetKey {
                             lastVoiceCommit = RecentVoiceCommit(
                                 controllerKey: targetKey,
                                 text: committed,
                                 utf16Length: committed.utf16.count,
-                                endLocation: afterSel.location,
+                                endLocation: afterLoc,
                                 committedAt: Date()
                             )
                         }
@@ -1303,37 +1699,39 @@ public final class ChimeVoiceController {
                     ChimeEngineBridge.shared.recordVoiceCommit(controllerKey: targetKey, committed: committed)
                 }
             } else if !committed.isEmpty {
-                let needsLeadingSpace = !priorCommitted.isEmpty
-                    && priorCommitted.last.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
+                let needsLeadingSpace = !ctx.priorCommitted.isEmpty
+                    && ctx.priorCommitted.last.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
                     && committed.first.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true
                 let toInsert = needsLeadingSpace ? " \(committed)" : committed
                 insertTextSafely(toInsert, into: client)
 
-                if let oldSel = selectedBefore, oldSel.utf16.count <= 80 {
+                if let oldSel = ctx.selectedBefore, oldSel.utf16.count <= 80 {
                     ChimeEngineBridge.shared.recordVoiceCorrection(
                         controllerKey: targetKey,
                         oldText: oldSel,
                         newText: committed
                     )
                 } else {
-                    let full = joinSegment(priorCommitted, committed)
+                    let full = joinSegment(ctx.priorCommitted, committed)
                     ChimeEngineBridge.shared.recordVoiceCommit(controllerKey: targetKey, committed: full)
                 }
 
                 // Scope `lastVoiceCommit` strictly to the current utterance (only concatenating
                 // onto `prev` when `prev` was an incomplete mid-sentence fragment without terminal
-                // punctuation, e.g. a quick pause continuation). Merging across completed sentences
-                // bloats `prev_commit` with unrelated topics and can double stale text (#143/#144).
-                if priorCommitted.isEmpty, let targetKey {
-                    let afterSel = client.selectedRange()
+                // punctuation, e.g. a quick pause continuation). Skip post-insert `selectedRange()`
+                // on browser clients so Chromium never stalls on a synchronous Browser<->Renderer
+                // IPC right after DOM mutation; `verifyPreviousCommitIntact` still verifies exact
+                // preceding text on the next utterance.
+                if ctx.priorCommitted.isEmpty, let targetKey {
+                    let afterLoc = isBrowserClient ? NSNotFound : ChimeSafeIMK.safeSelectedRange(of: client).location
                     let prevEndsSentence: Bool = {
-                        guard let lastCh = prevCommit?.text.trimmingCharacters(in: .whitespacesAndNewlines).last else {
+                        guard let lastCh = ctx.prevCommit?.text.trimmingCharacters(in: .whitespacesAndNewlines).last else {
                             return true
                         }
                         return "。？！.?!".contains(lastCh)
                     }()
-                    let rollingText: String = if let prev = prevCommit,
-                        selectedBefore == nil,
+                    let rollingText: String = if let prev = ctx.prevCommit,
+                        ctx.selectedBefore == nil,
                         !prevEndsSentence,
                         prev.utf16Length + committed.utf16.count <= 120
                     {
@@ -1346,7 +1744,7 @@ public final class ChimeVoiceController {
                             controllerKey: targetKey,
                             text: rollingText,
                             utf16Length: rollingText.utf16.count,
-                            endLocation: afterSel.location,
+                            endLocation: afterLoc,
                             committedAt: Date()
                         )
                     } else {
@@ -1355,42 +1753,50 @@ public final class ChimeVoiceController {
                 } else {
                     lastVoiceCommit = nil
                 }
-            } else if hasMarkedText {
-                client.setMarkedText(
+            } else if ctx.hadMarkedOnEntry {
+                ChimeSafeIMK.safeSetMarkedText(
                     "",
                     selectionRange: NSRange(location: 0, length: 0),
-                    replacementRange: NSRange(location: NSNotFound, length: 0)
+                    replacementRange: NSRange(location: NSNotFound, length: 0),
+                    into: client
                 )
             }
         }
 
-        let fullTranscript = isInPlaceReplace ? committed : joinSegment(priorCommitted, committed)
+        let fullTranscript = isInPlaceReplace ? committed : joinSegment(ctx.priorCommitted, committed)
         var copiedToClipboard = false
-        if wasClipboardMode && client == nil && !fullTranscript.isEmpty {
+        var rescuedDeactivatedToClipboard = false
+        if liveClient == nil && !fullTranscript.isEmpty {
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.setString(fullTranscript, forType: .string)
             ChimeEngineBridge.shared.recordVoiceCommit(controllerKey: nil, committed: fullTranscript)
-            copiedToClipboard = true
+            if ctx.wasClipboardMode {
+                copiedToClipboard = true
+            } else if ctx.targetBinding != nil {
+                rescuedDeactivatedToClipboard = true
+            }
         }
         if !fullTranscript.isEmpty {
             lastCompletedTranscript = fullTranscript
         }
-        hasMarkedText = false
-        lastText = ""
-        lastReplacePrev = false
-        sessionCommittedText = ""
 
-        if let error {
+        if let error = ctx.error {
             let suffix = fullTranscript.isEmpty ? "" : "（已识别内容已自动保留）"
             VoiceInputPanel.shared.flash(message: "语音识别出错：\(error)\(suffix)", anchor: nil, isError: true)
+        } else if rescuedDeactivatedToClipboard {
+            VoiceInputPanel.shared.flash(
+                message: "输入框已失焦，语音内容已复制到剪贴板（\(fullTranscript.count) 字）",
+                anchor: ctx.caretBefore,
+                isError: false
+            )
         } else if copiedToClipboard {
             VoiceInputPanel.shared.flash(
                 message: "已复制到剪贴板（\(fullTranscript.count) 字）",
-                anchor: caretBefore,
+                anchor: ctx.caretBefore,
                 isError: false
             )
-        } else if limitReached {
+        } else if ctx.limitReached {
             VoiceInputPanel.shared.flash(
                 message: fullTranscript.isEmpty ? "已达单次录音上限" : "已达单次录音上限，全部内容已自动上屏",
                 anchor: nil,
@@ -1398,14 +1804,14 @@ public final class ChimeVoiceController {
             )
         } else if deletedPrevious {
             VoiceInputPanel.shared.flash(message: "已撤回上一句", anchor: nil, isError: false)
-        } else if text != nil && fullTranscript.isEmpty && !isInPlaceReplace {
+        } else if ctx.hadTextInput && fullTranscript.isEmpty && !isInPlaceReplace {
             VoiceInputPanel.shared.flash(message: "未检测到清晰语音", anchor: nil, isError: false)
         } else {
             VoiceInputPanel.shared.dismiss()
         }
         // Always honor a queued back-to-back `Fn` press even when the previous utterance flashed
         // a brief status banner (e.g. "未检测到清晰语音").
-        if let pendingSpec {
+        if let pendingSpec = ctx.pendingSpec {
             resumePendingReArm(pendingSpec)
         }
     }
@@ -1501,11 +1907,16 @@ public final class ChimeVoiceController {
             if isReplace {
                 // Never insert replacement text as trailing inline markedText after `prev`;
                 // display a clean in-place revision preview in the floating HUD instead.
-                if hasMarkedText, let client = target?.client {
-                    client.setMarkedText(
+                if hasMarkedText,
+                   let target,
+                   let client = target.liveClient,
+                   ChimeEngineBridge.shared.isControllerActive(target.controllerKey)
+                {
+                    ChimeSafeIMK.safeSetMarkedText(
                         "",
                         selectionRange: NSRange(location: 0, length: 0),
-                        replacementRange: NSRange(location: NSNotFound, length: 0)
+                        replacementRange: NSRange(location: NSNotFound, length: 0),
+                        into: client
                     )
                     hasMarkedText = false
                 }
@@ -1533,15 +1944,22 @@ public final class ChimeVoiceController {
     }
 
     private func showInlinePreview(_ text: String) {
-        guard ChimeEngineBridge.shared.currentConfig.voice.live_preview,
-              let client = target?.client
+        guard let target,
+              ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(
+                  livePreviewEnabled: ChimeEngineBridge.shared.currentConfig.voice.live_preview,
+                  clientBundleId: target.bundleId
+              ),
+              let client = target.liveClient,
+              ChimeEngineBridge.shared.isControllerActive(target.controllerKey)
         else {
             return
         }
-        client.setMarkedText(
-            text,
+        let payload = ClientMarkUpdate.buildMarkedPayload(for: text)
+        ChimeSafeIMK.safeSetMarkedText(
+            payload,
             selectionRange: NSRange(location: text.utf16.count, length: 0),
-            replacementRange: NSRange(location: NSNotFound, length: 0)
+            replacementRange: NSRange(location: NSNotFound, length: 0),
+            into: client
         )
         hasMarkedText = !text.isEmpty
     }

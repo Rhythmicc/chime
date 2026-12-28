@@ -25,6 +25,11 @@ public final class ChimeInputController: IMKInputController {
                 appBundleId: bundleId,
                 client: unsafeClient
             )
+            ChimeVoiceController.shared.controllerActivated(
+                key,
+                clientObject: unsafeClient,
+                bundleId: bundleId
+            )
             ChimeEngineBridge.shared.scheduleLiveContextAfterActivation(
                 secureInput: IsSecureEventInputEnabled()
             )
@@ -283,10 +288,16 @@ public final class ChimeInputController: IMKInputController {
 
         // Hold-to-talk offline voice dictation observes modifier changes and owns keyboard events
         // while actively recording/finishing, while keeping idle Command shortcuts zero-IPC.
+        // Crucially, `.flagsChanged` dispatches asynchronously off the synchronous `IMKInputSession`
+        // `handle(_:client:)` stack so `editableVoiceClient()` / `startRecording()` never perform
+        // re-entrant cross-process IPC back into a Chromium/AppKit client while its main thread is
+        // blocked awaiting `handleEvent:`!
         let voiceConsumed: Bool = MainActor.assumeIsolated {
             if type == .flagsChanged {
                 ChimeEngineBridge.shared.ensureSlot(controllerKey: key, client: unsafeClientObj)
-                ChimeVoiceController.shared.handleFlagsChanged(keyCode: keyCode, flags: flags)
+                DispatchQueue.main.async {
+                    ChimeVoiceController.shared.handleFlagsChanged(keyCode: keyCode, flags: flags)
+                }
                 return false
             }
             if ChimeVoiceController.shared.isActive {

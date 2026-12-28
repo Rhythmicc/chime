@@ -1,4 +1,6 @@
 import AppKit
+import Carbon
+import InputMethodKit
 import XCTest
 @testable import ChimeIME
 
@@ -1439,5 +1441,130 @@ final class ClientInputTests: XCTestCase {
         XCTAssertNil(store.activeControllerKey)
         XCTAssertNil(store.deactivate(controllerKey: keyB))
         XCTAssertEqual(store.count, 0)
+    }
+
+    func testBrowserClientPolicyProtectsChromeAndSiblingBrowsersWithoutRegressingNativeApps() {
+        // 1. Exact repro: Chrome variants & Chromium.
+        for chromeId in [
+            "com.google.Chrome",
+            "  com.google.Chrome  ",
+            "COM.GOOGLE.CHROME.CANARY",
+            "com.google.Chrome.beta",
+            "org.chromium.Chromium",
+        ] {
+            XCTAssertTrue(ChimeBrowserClientPolicy.isBrowserBundle(chromeId), "expected browser: \(chromeId)")
+            XCTAssertFalse(
+                ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(livePreviewEnabled: true, clientBundleId: chromeId),
+                "browser must use HUD-only voice preview: \(chromeId)"
+            )
+            XCTAssertFalse(
+                ChimeBrowserClientPolicy.shouldReadAxFocusedElementValue(for: chromeId),
+                "browser must never read kAXValueAttribute: \(chromeId)"
+            )
+            XCTAssertEqual(ChimeBrowserClientPolicy.maxVoiceSelectionReadUtf16(for: chromeId), 1_000)
+        }
+
+        // 2. Sibling browsers across Chromium, WebKit, and Gecko families.
+        for sibling in [
+            "com.apple.Safari",
+            "com.apple.SafariTechnologyPreview",
+            "company.thebrowser.Browser",
+            "company.thebrowser.dia",
+            "com.microsoft.edgemac",
+            "com.microsoft.edgemac.Beta",
+            "com.brave.Browser",
+            "com.brave.Browser.nightly",
+            "org.mozilla.firefox",
+            "app.zen-browser.zen",
+            "com.vivaldi.Vivaldi",
+            "com.operasoftware.Opera",
+            "com.kagi.kagimacOS",
+            "ai.perplexity.comet",
+        ] {
+            XCTAssertTrue(ChimeBrowserClientPolicy.isBrowserBundle(sibling), "expected sibling browser: \(sibling)")
+            XCTAssertFalse(ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(livePreviewEnabled: true, clientBundleId: sibling))
+            XCTAssertFalse(ChimeBrowserClientPolicy.shouldReadAxFocusedElementValue(for: sibling))
+        }
+
+        // 3. Boundary counter-examples: native apps, terminals, and empty bundle IDs retain full capabilities.
+        for nativeId in [
+            "",
+            "com.apple.Notes",
+            "com.apple.TextEdit",
+            "com.apple.Terminal",
+            "com.mitchellh.ghostty",
+            "com.tencent.xinWeChat",
+        ] {
+            XCTAssertFalse(ChimeBrowserClientPolicy.isBrowserBundle(nativeId), "must not classify native app as browser: \(nativeId)")
+            XCTAssertTrue(ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(livePreviewEnabled: true, clientBundleId: nativeId))
+            XCTAssertFalse(ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(livePreviewEnabled: false, clientBundleId: nativeId))
+            XCTAssertTrue(ChimeBrowserClientPolicy.shouldReadAxFocusedElementValue(for: nativeId))
+            XCTAssertEqual(ChimeBrowserClientPolicy.maxVoiceSelectionReadUtf16(for: nativeId), 4_000)
+        }
+    }
+
+    @MainActor
+    func testConsolidatedCaretProbeQueriesEachRangeOnceAndRecordsSlowIMKDiagnostics() {
+        final class CountingClient: NSObject, IMKTextInput {
+            var lengthCalls = 0
+            var selectedRangeCalls = 0
+            var markedRangeCalls = 0
+            var lineRectCalls = 0
+
+            func insertText(_ string: Any?, replacementRange: NSRange) {}
+            func setMarkedText(_ string: Any?, selectionRange: NSRange, replacementRange: NSRange) {}
+            func selectedRange() -> NSRange {
+                selectedRangeCalls += 1
+                return NSRange(location: 5, length: 0)
+            }
+            func markedRange() -> NSRange {
+                markedRangeCalls += 1
+                return NSRange(location: NSNotFound, length: 0)
+            }
+            func attributedSubstring(from range: NSRange) -> NSAttributedString? { nil }
+            func length() -> Int {
+                lengthCalls += 1
+                return 10
+            }
+            func characterIndex(
+                for point: NSPoint,
+                tracking mappingMode: IMKLocationToOffsetMappingMode,
+                inMarkedRange: UnsafeMutablePointer<ObjCBool>?
+            ) -> Int { 0 }
+            func attributes(
+                forCharacterIndex index: Int,
+                lineHeightRectangle lineRect: UnsafeMutablePointer<NSRect>?
+            ) -> [AnyHashable: Any]? {
+                lineRectCalls += 1
+                lineRect?.pointee = NSRect(x: 200, y: 200, width: 1, height: 18)
+                return [:]
+            }
+            func validAttributesForMarkedText() -> [Any]? { [] }
+            func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String?) {}
+            func selectMode(_ modeIdentifier: String?) {}
+            func supportsUnicode() -> Bool { true }
+            func bundleIdentifier() -> String? { "com.google.Chrome" }
+            func windowLevel() -> CGWindowLevel { 0 }
+            func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+            func uniqueClientIdentifierString() -> String? { "CountingChrome" }
+            func string(from range: NSRange, actualRange: NSRangePointer?) -> String? { nil }
+            func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect { .zero }
+        }
+
+        let client = CountingClient()
+        let probe = ChimeEngineBridge.queryValidatedCaretProbe(from: client)
+        XCTAssertEqual(client.lengthCalls, 1)
+        XCTAssertEqual(client.markedRangeCalls, 1)
+        XCTAssertEqual(client.selectedRangeCalls, 1)
+        XCTAssertEqual(probe.selection, NSRange(location: 5, length: 0))
+        XCTAssertEqual(probe.documentLength, 10)
+        XCTAssertEqual(ChimeSafeIMK.safeWindowLevel(of: client), 0)
+
+        ChimeDiagnostics.shared.recordSlowIMKCall(api: "setMarkedText", bundleId: "com.google.Chrome", elapsedMs: 245)
+        XCTAssertTrue(
+            ChimeDiagnostics.shared.recentEventLines().contains {
+                $0.contains("[com.google.Chrome] slow_imk:setMarkedText (245ms)")
+            }
+        )
     }
 }

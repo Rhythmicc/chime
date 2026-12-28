@@ -24,6 +24,12 @@ public final class ChimeEngineBridge {
     public static let shared = ChimeEngineBridge()
 
     private var handle: OpaquePointer?
+    /// Dedicated serial background queue for off-main SQLite voice persistence & heavy legacy
+    /// polish so `@MainActor` (`IMKServer`) never blocks host apps waiting on IMK XPC replies.
+    private static let voicePersistenceQueue = DispatchQueue(
+        label: "app.tyrchen.chime.voice.persistence",
+        qos: .utility
+    )
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private let signposter = OSSignposter(subsystem: "app.tyrchen.chime", category: "IME")
@@ -412,10 +418,19 @@ public final class ChimeEngineBridge {
         )
     }
 
-    /// Queries a validated screen-space caret rectangle from an `IMKTextInput` client, preferring
-    /// the start of the active marked preedit (so multi-line wrapping & Electron editors stay rock
-    /// solid) and rejecting degenerate `(0, 0)` or out-of-bounds heights.
-    public nonisolated static func queryValidatedCaretRect(from client: IMKTextInput) -> NSRect? {
+    /// Result of a single consolidated IMK caret probe (`length`, `markedRange`, `selectedRange`,
+    /// and validated screen-space line rect) so callers never repeat synchronous XPC round-trips.
+    public struct CaretProbeResult: Sendable {
+        public let rect: NSRect?
+        public let selection: NSRange
+        public let marked: NSRange
+        public let documentLength: Int?
+    }
+
+    /// Queries a validated screen-space caret rectangle and range metadata from an `IMKTextInput`
+    /// client in a single pass, preferring the start of the active marked preedit and rejecting
+    /// degenerate `(0, 0)` or out-of-bounds heights.
+    public nonisolated static func queryValidatedCaretProbe(from client: IMKTextInput) -> CaretProbeResult {
         let docLen = ChimeSafeIMK.safeDocumentLength(of: client)
         var indices: [Int] = []
         let marked = ChimeSafeIMK.safeMarkedRange(of: client)
@@ -434,6 +449,7 @@ public final class ChimeEngineBridge {
             indices.append(0)
         }
 
+        var validatedRect: NSRect?
         for idx in indices {
             guard let lineRect = ChimeSafeIMK.safeLineRect(of: client, characterIndex: idx) else {
                 continue
@@ -442,10 +458,23 @@ public final class ChimeEngineBridge {
                 Self.isPlausibleCaretRect(lineRect)
             }
             if ok {
-                return lineRect
+                validatedRect = lineRect
+                break
             }
         }
-        return nil
+        return CaretProbeResult(
+            rect: validatedRect,
+            selection: sel,
+            marked: marked,
+            documentLength: docLen
+        )
+    }
+
+    /// Queries a validated screen-space caret rectangle from an `IMKTextInput` client, preferring
+    /// the start of the active marked preedit (so multi-line wrapping & Electron editors stay rock
+    /// solid) and rejecting degenerate `(0, 0)` or out-of-bounds heights.
+    public nonisolated static func queryValidatedCaretRect(from client: IMKTextInput) -> NSRect? {
+        queryValidatedCaretProbe(from: client).rect
     }
 
     private static func isPlausibleCaretRect(_ rect: NSRect) -> Bool {
@@ -547,33 +576,6 @@ public final class ChimeEngineBridge {
         "com.raphaelamorim.rio",
     ]
 
-    private static let strictlyNonEditableAxRoles: Set<String> = [
-        "AXButton",
-        "AXCheckBox",
-        "AXRadioButton",
-        "AXPopUpButton",
-        "AXMenuButton",
-        "AXMenuItem",
-        "AXSlider",
-        "AXImage",
-        "AXToolbar",
-        "AXTabGroup",
-        "AXSplitGroup",
-        "AXOutline",
-        "AXTable",
-        "AXList",
-        "AXRow",
-        "AXCell",
-        "AXScrollBar",
-        "AXWindow",
-        "AXSheet",
-        "AXDrawer",
-        "AXStaticText",
-        "AXLink",
-        "AXHeading",
-        "AXIcon",
-    ]
-
     public nonisolated static func isKnownTerminalBundle(_ bundleId: String) -> Bool {
         knownTerminalBundles.contains(bundleId)
     }
@@ -607,42 +609,9 @@ public final class ChimeEngineBridge {
         return .allow
     }
 
-    /// Optional zero-prompt Accessibility check: only runs if Accessibility was already granted
-    /// elsewhere (never triggers a system permission dialog). Returns a strictly non-editable role
-    /// name when the focused native UI control clearly cannot accept text input.
-    private static func nonEditableFocusedAxRoleIfTrusted() -> String? {
-        guard AXIsProcessTrusted() else { return nil }
-        let systemWide = AXUIElementCreateSystemWide()
-        // Never allow a slow/frozen frontmost app's AX tree to stall `@MainActor` for 1.5-6.0s
-        // during `Fn` hold-to-talk arming (`IMKServer Stall detected`).
-        AXUIElementSetMessagingTimeout(systemWide, 0.03)
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            systemWide,
-            kAXFocusedUIElementAttribute as CFString,
-            &focusedRef
-        ) == .success,
-            let focusedRef,
-            CFGetTypeID(focusedRef) == AXUIElementGetTypeID()
-        else {
-            return nil
-        }
-        let element = unsafeDowncast(focusedRef, to: AXUIElement.self)
-        AXUIElementSetMessagingTimeout(element, 0.03)
-        var editableRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, "AXEditable" as CFString, &editableRef) == .success,
-           let editable = editableRef as? Bool,
-           editable
-        {
-            return nil
-        }
-        var roleRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
-              let role = roleRef as? String
-        else {
-            return nil
-        }
-        return strictlyNonEditableAxRoles.contains(role) ? role : nil
+    /// Returns `true` when `controllerKey` is still the currently active IMK controller slot.
+    public func isControllerActive(_ controllerKey: ObjectIdentifier) -> Bool {
+        activeControllerKey == controllerKey && slotStore[controllerKey] != nil
     }
 
     /// Currently focused text client targeted by hold-to-talk voice dictation.
@@ -655,31 +624,42 @@ public final class ChimeEngineBridge {
         return (key, client)
     }
 
+    /// Validated voice target metadata returned by `editableVoiceClient()`.
+    public struct EditableVoiceTarget {
+        public let key: ObjectIdentifier
+        public let client: IMKTextInput
+        public let caret: NSRect
+        public let bundleId: String
+        public let selection: NSRange
+        public let documentLength: Int?
+    }
+
     /// Validates that the currently active IMK text client represents a live editable input field
     /// (not a stale background app, non-editable webpage body, Finder view, or settings toggle).
+    ///
+    /// Crucially performs ZERO synchronous Accessibility (`AXUIElement`) IPC on `@MainActor`:
+    /// querying AX back into Chromium/AppKit while IMK is active triggers cross-subsystem IPC
+    /// deadlocks and flips Chrome into full-page Blink AX tree mode.
     public func editableVoiceClient() -> (
-        target: (key: ObjectIdentifier, client: IMKTextInput, caret: NSRect)?,
+        target: EditableVoiceTarget?,
         blockReason: String?
     ) {
         guard let active = activeTextClient() else {
             return (nil, "no_active_client")
         }
         let client = active.client
-        let clientBundle = client.bundleIdentifier() ?? ""
+        let clientBundle = ChimeSafeIMK.safeBundleIdentifier(of: client)
         let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
         let ownBundle = Bundle.main.bundleIdentifier ?? ""
-        let winLevel = Int32(client.windowLevel())
+        let winLevel = ChimeSafeIMK.safeWindowLevel(of: client)
         let normalLevel = CGWindowLevelForKey(.normalWindow)
         let ownEditable: Bool = if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
             tv.isEditable
         } else {
             false
         }
-        let liveCaret = Self.queryValidatedCaretRect(from: client)
-        let sel = client.selectedRange()
-        let marked = client.markedRange()
-        let hasValidRange = (sel.location != NSNotFound) || (marked.location != NSNotFound)
-        let axBlocked = Self.nonEditableFocusedAxRoleIfTrusted()
+        let probe = Self.queryValidatedCaretProbe(from: client)
+        let hasValidRange = (probe.selection.location != NSNotFound) || (probe.marked.location != NSNotFound)
 
         let decision = Self.evaluateEditableVoiceTarget(
             EditableVoiceTargetSnapshot(
@@ -688,21 +668,41 @@ public final class ChimeEngineBridge {
                 ownBundleId: ownBundle,
                 windowLevel: winLevel,
                 normalWindowLevel: normalLevel,
-                hasLiveCaret: liveCaret != nil,
+                hasLiveCaret: probe.rect != nil,
                 hasValidRange: hasValidRange,
                 ownFirstResponderEditable: ownEditable,
-                axBlockedRole: axBlocked
+                axBlockedRole: nil
             )
         )
         switch decision {
         case .allow:
-            if let caret = liveCaret {
-                return ((active.key, client, caret), nil)
+            if let caret = probe.rect {
+                return (
+                    EditableVoiceTarget(
+                        key: active.key,
+                        client: client,
+                        caret: caret,
+                        bundleId: clientBundle,
+                        selection: probe.selection,
+                        documentLength: probe.documentLength
+                    ),
+                    nil
+                )
             }
             if Self.isKnownTerminalBundle(clientBundle) {
                 let mouse = NSEvent.mouseLocation
                 let fallbackCaret = NSRect(x: mouse.x, y: mouse.y - 18, width: 1, height: 18)
-                return ((active.key, client, fallbackCaret), nil)
+                return (
+                    EditableVoiceTarget(
+                        key: active.key,
+                        client: client,
+                        caret: fallbackCaret,
+                        bundleId: clientBundle,
+                        selection: probe.selection,
+                        documentLength: probe.documentLength
+                    ),
+                    nil
+                )
             }
             return (nil, "no_live_caret")
         case .block(let reason):
@@ -794,22 +794,60 @@ public final class ChimeEngineBridge {
         return String(cString: ptr)
     }
 
+    /// Applies user custom fillers and optional `BI-12L` contextual polishing to a finalized voice
+    /// transcript off `@MainActor` so legacy synchronous LM scoring never stalls `IMKServer`.
+    public func polishVoiceTranscriptAsync(
+        controllerKey: ObjectIdentifier?,
+        transcript: String,
+        nativeWritten: Bool = false,
+        completion: @escaping @MainActor (String) -> Void
+    ) {
+        guard let handle, !transcript.isEmpty else {
+            completion(transcript)
+            return
+        }
+        let sid = slotStore.sessionId(for: controllerKey)
+        let rawAddr = UInt(bitPattern: handle)
+        Self.voicePersistenceQueue.async {
+            let result: String = if let ptr = OpaquePointer(bitPattern: rawAddr),
+                                    let outPtr = transcript.withCString({ cStr in
+                                        chime_voice_polish_transcript(ptr, sid, cStr, nativeWritten)
+                                    })
+            {
+                {
+                    defer { chime_string_free(outPtr) }
+                    return String(cString: outPtr)
+                }()
+            } else {
+                transcript
+            }
+            DispatchQueue.main.async {
+                completion(result)
+            }
+        }
+    }
+
     /// Records a finalized voice commit into session rolling context & passive keyboard-retype
-    /// correction tracking.
+    /// correction tracking asynchronously off `@MainActor` (preserving strict FIFO order on
+    /// `voicePersistenceQueue`).
     public func recordVoiceCommit(controllerKey: ObjectIdentifier?, committed: String) {
         guard let handle, !committed.isEmpty else { return }
         let targetKey = controllerKey ?? activeControllerKey
         let sid = slotStore.sessionId(for: targetKey)
-        committed.withCString { cStr in
-            chime_voice_record_commit(handle, sid, cStr)
-        }
         if let targetKey {
             noteLocalEmission(controllerKey: targetKey)
         }
+        let rawAddr = UInt(bitPattern: handle)
+        Self.voicePersistenceQueue.async {
+            guard let ptr = OpaquePointer(bitPattern: rawAddr) else { return }
+            committed.withCString { cStr in
+                chime_voice_record_commit(ptr, sid, cStr)
+            }
+        }
     }
 
-    /// Records an explicit voice repair (`[REPLACE]` or Selection-as-Replace) so the changed entity
-    /// (`F1 -> Fn`, `机作 -> 基座`) is immediately promoted into personal context-biasing memory.
+    /// Records an explicit voice repair (`[REPLACE]` or Selection-as-Replace) asynchronously off
+    /// `@MainActor` so SQLite writes never stall `IMKServer`.
     public func recordVoiceCorrection(
         controllerKey: ObjectIdentifier?,
         oldText: String,
@@ -817,23 +855,31 @@ public final class ChimeEngineBridge {
     ) {
         guard let handle, !oldText.isEmpty else { return }
         let sid = slotStore.sessionId(for: controllerKey)
-        oldText.withCString { oldC in
-            newText.withCString { newC in
-                chime_voice_record_correction(handle, sid, oldC, newC)
+        let rawAddr = UInt(bitPattern: handle)
+        Self.voicePersistenceQueue.async {
+            guard let ptr = OpaquePointer(bitPattern: rawAddr) else { return }
+            oldText.withCString { oldC in
+                newText.withCString { newC in
+                    chime_voice_record_correction(ptr, sid, oldC, newC)
+                }
             }
         }
     }
 
     /// Persists a structured flight-recorder voice debug event (`voice_debug_log` +
-    /// `input_timeline`) into local SQLite (`user_store.db`).
+    /// `input_timeline`) into local SQLite (`user_store.db`) asynchronously off `@MainActor`.
     public func recordVoiceDebugEvent(
         controllerKey: ObjectIdentifier?,
         payloadJSON: String
     ) {
         guard let handle, !payloadJSON.isEmpty else { return }
         let sid = slotStore.sessionId(for: controllerKey)
-        payloadJSON.withCString { cStr in
-            chime_voice_record_debug_event(handle, sid, cStr)
+        let rawAddr = UInt(bitPattern: handle)
+        Self.voicePersistenceQueue.async {
+            guard let ptr = OpaquePointer(bitPattern: rawAddr) else { return }
+            payloadJSON.withCString { cStr in
+                chime_voice_record_debug_event(ptr, sid, cStr)
+            }
         }
     }
 
