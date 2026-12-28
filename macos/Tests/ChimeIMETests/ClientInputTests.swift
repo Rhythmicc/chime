@@ -1575,4 +1575,187 @@ final class ClientInputTests: XCTestCase {
             }
         )
     }
+
+    @MainActor
+    func testAppleNativeLiquidGlassCapsulePresetAndSlideAnimationPolicy() {
+        // 1. Apple Native chrome tokens vs non-Apple themes.
+        let apple = CandidateThemePalette.resolve("apple_native")
+        XCTAssertTrue(apple.usesAppleNativeChrome)
+        XCTAssertEqual(apple.indexSeparator, " ")
+        XCTAssertEqual(apple.selectedWordWeight, .medium)
+        XCTAssertEqual(apple.indexFontScale, 0.65, accuracy: 0.001)
+        XCTAssertGreaterThan(apple.indexBaselineLift(fontSize: 16), 0)
+        XCTAssertEqual(apple.selectedPrimaryText, .white)
+        XCTAssertEqual(apple.compactItemSpacing, 2.0, accuracy: 0.001)
+
+        let rice = CandidateThemePalette.resolve("rice_paper")
+        XCTAssertFalse(rice.usesAppleNativeChrome)
+        XCTAssertEqual(rice.indexSeparator, ". ")
+        XCTAssertEqual(rice.selectedWordWeight, .semibold)
+        XCTAssertEqual(rice.indexBaselineLift(fontSize: 16), 0)
+
+        // 2. Compact full-capsule height & preset preserve user's font_size, page_size, and layout.
+        XCTAssertEqual(CandidateAppearance.cellHeight(fontSize: 15, compactAppleCapsule: true), 24.0, accuracy: 0.001)
+        XCTAssertEqual(CandidateAppearance.cellHeight(fontSize: 16, compactAppleCapsule: true), 26.0, accuracy: 0.001)
+        XCTAssertEqual(CandidateAppearance.cellHeight(fontSize: 20, compactAppleCapsule: true), 32.0, accuracy: 0.001)
+
+        var cfg16 = ChimeConfigDTO.default
+        cfg16.candidate_font_size = 16
+        cfg16.page_size = 8
+        cfg16.candidate_layout = "horizontal"
+        CandidateAppearance.applyAppleNativePreset(to: &cfg16, glassSupported: true)
+        XCTAssertEqual(cfg16.candidate_theme, "apple_native")
+        XCTAssertEqual(cfg16.candidate_material, "glass")
+        XCTAssertEqual(cfg16.candidate_padding_v, 3.0, accuracy: 0.001)
+        XCTAssertEqual(cfg16.candidate_padding_h, 3.0, accuracy: 0.001)
+        XCTAssertEqual(cfg16.candidate_panel_radius, 16.0, accuracy: 0.001)
+        XCTAssertEqual(cfg16.candidate_font_size, 16)
+        XCTAssertEqual(cfg16.page_size, 8)
+        XCTAssertEqual(cfg16.candidate_layout, "horizontal")
+
+        var cfg15 = ChimeConfigDTO.default
+        cfg15.candidate_font_size = 15
+        CandidateAppearance.applyAppleNativePreset(to: &cfg15, glassSupported: false)
+        XCTAssertEqual(cfg15.candidate_material, "vibrancy")
+        XCTAssertEqual(cfg15.candidate_panel_radius, 15.0, accuracy: 0.001)
+        XCTAssertEqual(cfg15.candidate_font_size, 15)
+
+        // 3. Sliding selection pill animation policy: animates only on same-page highlight changes.
+        let base = CandidatePanel.RenderedSnapshot(
+            candidateKeys: ["啊\u{001F}Exact", "阿\u{001F}Exact", "锕\u{001F}Exact"],
+            highlightedIndex: 0,
+            pageIndex: 0,
+            totalPages: 2,
+            gridExpanded: false,
+            ghostText: "",
+            inlineEnglishMode: false,
+            chinesePunctuation: true,
+            candidateLayout: "horizontal",
+            candidateFontSize: 16,
+            theme: .appleNative
+        )
+        let movedRight = CandidatePanel.RenderedSnapshot(
+            candidateKeys: base.candidateKeys,
+            highlightedIndex: 1,
+            pageIndex: 0,
+            totalPages: 2,
+            gridExpanded: false,
+            ghostText: "",
+            inlineEnglishMode: false,
+            chinesePunctuation: true,
+            candidateLayout: "horizontal",
+            candidateFontSize: 16,
+            theme: .appleNative
+        )
+        let nextPage = CandidatePanel.RenderedSnapshot(
+            candidateKeys: base.candidateKeys,
+            highlightedIndex: 0,
+            pageIndex: 1,
+            totalPages: 2,
+            gridExpanded: false,
+            ghostText: "",
+            inlineEnglishMode: false,
+            chinesePunctuation: true,
+            candidateLayout: "horizontal",
+            candidateFontSize: 16,
+            theme: .appleNative
+        )
+        let newCandidates = CandidatePanel.RenderedSnapshot(
+            candidateKeys: ["清风\u{001F}Exact", "轻风\u{001F}Exact"],
+            highlightedIndex: 1,
+            pageIndex: 0,
+            totalPages: 1,
+            gridExpanded: false,
+            ghostText: "",
+            inlineEnglishMode: false,
+            chinesePunctuation: true,
+            candidateLayout: "horizontal",
+            candidateFontSize: 16,
+            theme: .appleNative
+        )
+        let expandedGrid = CandidatePanel.RenderedSnapshot(
+            candidateKeys: base.candidateKeys,
+            highlightedIndex: 1,
+            pageIndex: 0,
+            totalPages: 2,
+            gridExpanded: true,
+            ghostText: "",
+            inlineEnglishMode: false,
+            chinesePunctuation: true,
+            candidateLayout: "horizontal",
+            candidateFontSize: 16,
+            theme: .appleNative
+        )
+
+        XCTAssertTrue(CandidatePanel.shouldAnimateSelectionSlide(
+            previous: base, current: movedRight, wasVisible: true, reduceMotion: false
+        ))
+        XCTAssertFalse(CandidatePanel.shouldAnimateSelectionSlide(
+            previous: base, current: movedRight, wasVisible: false, reduceMotion: false
+        ))
+        XCTAssertFalse(CandidatePanel.shouldAnimateSelectionSlide(
+            previous: base, current: movedRight, wasVisible: true, reduceMotion: true
+        ))
+        XCTAssertFalse(CandidatePanel.shouldAnimateSelectionSlide(
+            previous: base, current: nextPage, wasVisible: true, reduceMotion: false
+        ))
+        XCTAssertFalse(CandidatePanel.shouldAnimateSelectionSlide(
+            previous: base, current: newCandidates, wasVisible: true, reduceMotion: false
+        ))
+        XCTAssertFalse(CandidatePanel.shouldAnimateSelectionSlide(
+            previous: base, current: expandedGrid, wasVisible: true, reduceMotion: false
+        ))
+        XCTAssertFalse(CandidatePanel.shouldAnimateSelectionSlide(
+            previous: base, current: base, wasVisible: true, reduceMotion: false
+        ))
+
+        // 4. In-place highlight update avoids view teardown only on exact same visible structure.
+        XCTAssertTrue(CandidatePanel.canUpdateHighlightInPlace(
+            previous: base, current: movedRight, wasVisible: true, cellCount: 3
+        ))
+        XCTAssertFalse(CandidatePanel.canUpdateHighlightInPlace(
+            previous: base, current: movedRight, wasVisible: false, cellCount: 3
+        ))
+        XCTAssertFalse(CandidatePanel.canUpdateHighlightInPlace(
+            previous: base, current: movedRight, wasVisible: true, cellCount: 1
+        ))
+        XCTAssertFalse(CandidatePanel.canUpdateHighlightInPlace(
+            previous: base, current: nextPage, wasVisible: true, cellCount: 3
+        ))
+        XCTAssertFalse(CandidatePanel.canUpdateHighlightInPlace(
+            previous: base, current: newCandidates, wasVisible: true, cellCount: 3
+        ))
+        XCTAssertFalse(CandidatePanel.canUpdateHighlightInPlace(
+            previous: base, current: expandedGrid, wasVisible: true, cellCount: 3
+        ))
+        XCTAssertFalse(CandidatePanel.canUpdateHighlightInPlace(
+            previous: base, current: base, wasVisible: true, cellCount: 3
+        ))
+    }
+
+    @MainActor
+    func testFloatingHUDsAdoptLiquidGlassAndVibrancySafely() {
+        var glassCfg = ChimeConfigDTO.default
+        glassCfg.candidate_theme = "apple_native"
+        glassCfg.candidate_material = "glass"
+
+        var vibrancyCfg = ChimeConfigDTO.default
+        vibrancyCfg.candidate_theme = "mist_blue"
+        vibrancyCfg.candidate_material = "vibrancy"
+
+        VoiceInputPanel.shared.applyAppearance(glassCfg)
+        VoiceInputPanel.shared.applyAppearance(vibrancyCfg)
+        VoiceInputPanel.shared.applyTheme(id: "rice_paper")
+
+        RewritePreviewPanel.shared.applyAppearance(glassCfg)
+        RewritePreviewPanel.shared.applyAppearance(vibrancyCfg)
+        RewritePreviewPanel.shared.applyTheme(id: "celadon")
+
+        // Verify all 5 settings tabs expose non-empty symbols and captions.
+        XCTAssertEqual(SettingsTab.allCases.count, 5)
+        for tab in SettingsTab.allCases {
+            XCTAssertFalse(tab.symbolName.isEmpty)
+            XCTAssertFalse(tab.shortCaption.isEmpty)
+        }
+    }
 }

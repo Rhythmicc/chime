@@ -88,10 +88,10 @@ private final class KeycapPillView: NSView {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 5.5
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.065).cgColor
+        layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.09).cgColor
+        refreshAppearanceColors()
 
         label.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
         label.textColor = .secondaryLabelColor
@@ -100,14 +100,26 @@ private final class KeycapPillView: NSView {
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 2.5),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2.5)
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearanceColors()
+    }
+
+    private func refreshAppearanceColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+            layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.10).cgColor
+        }
     }
 
     var text: String {
@@ -124,13 +136,26 @@ private final class KeycapPillView: NSView {
 public final class VoiceInputPanel: NSPanel {
     public static let shared = VoiceInputPanel()
 
-    private static let compactWidth: CGFloat = 310
+    private static let compactWidth: CGFloat = 312
     private static let expandedWidth: CGFloat = 468
     private static let maxTranscriptHeight: CGFloat = 196
-    private static let horizontalInset: CGFloat = 14
-    private static let verticalInset: CGFloat = 11
+    private static let horizontalInset: CGFloat = 16
+    private static let verticalInset: CGFloat = 12
+    private static let compactPanelRadius: CGFloat = 22
+    private static let expandedPanelRadius: CGFloat = 16
 
-    private let vibrancy = NSVisualEffectView()
+    private let backdrop = PanelBackdrop(
+        appearance: PanelAppearance(
+            material: .vibrancy,
+            panelRadius: 22,
+            paddingV: 12,
+            paddingH: 16,
+            continuousCorners: true
+        )
+    )
+    private var hudMaterial: CandidateMaterialKind = .vibrancy
+    private var theme: CandidateThemePalette = .system
+    private var lastHasTextForRadius = false
     private let dotContainer = NSView()
     private let dotHalo = NSView()
     private let dotCore = NSView()
@@ -175,16 +200,34 @@ public final class VoiceInputPanel: NSPanel {
     override public var canBecomeKey: Bool { false }
     override public var canBecomeMain: Bool { false }
 
-    private func setupContentView() {
-        vibrancy.material = .popover
-        vibrancy.blendingMode = .behindWindow
-        vibrancy.state = .active
-        vibrancy.wantsLayer = true
-        vibrancy.layer?.cornerRadius = 14.0
-        vibrancy.layer?.masksToBounds = true
-        vibrancy.layer?.borderWidth = 0.5
-        vibrancy.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
+    public func applyTheme(id: String) {
+        theme = CandidateThemePalette.resolve(id)
+        backdrop.applyChromeColors(tint: theme.panelTint, border: theme.borderColor)
+    }
 
+    public func applyAppearance(_ config: ChimeConfigDTO) {
+        hudMaterial = CandidateMaterialKind(rawValue: config.candidate_material) ?? .vibrancy
+        theme = CandidateThemePalette.resolve(config.candidate_theme)
+        syncBackdropAppearance(hasText: lastHasTextForRadius)
+    }
+
+    private func syncBackdropAppearance(hasText: Bool) {
+        lastHasTextForRadius = hasText
+        let radius = hasText ? Self.expandedPanelRadius : Self.compactPanelRadius
+        backdrop.update(
+            PanelAppearance(
+                material: hudMaterial,
+                panelRadius: radius,
+                paddingV: Self.verticalInset,
+                paddingH: Self.horizontalInset,
+                continuousCorners: true
+            )
+        )
+        backdrop.applyChromeColors(tint: theme.panelTint, border: theme.borderColor)
+        hasShadow = !backdrop.shouldSuppressWindowShadow
+    }
+
+    private func setupContentView() {
         // Pulsing status dot with soft translucent halo.
         dotContainer.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -319,18 +362,16 @@ public final class VoiceInputPanel: NSPanel {
         )
         rootStack.translatesAutoresizingMaskIntoConstraints = false
 
-        vibrancy.addSubview(rootStack)
         NSLayoutConstraint.activate([
-            rootStack.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
-            rootStack.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
-            rootStack.topAnchor.constraint(equalTo: vibrancy.topAnchor),
-            rootStack.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
             headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor, constant: -Self.horizontalInset * 2),
             divider.widthAnchor.constraint(equalTo: rootStack.widthAnchor, constant: -Self.horizontalInset * 2),
             transcriptMaskHost.widthAnchor.constraint(equalTo: rootStack.widthAnchor, constant: -Self.horizontalInset * 2)
         ])
 
-        contentView = vibrancy
+        backdrop.install(contentHost: rootStack)
+        backdrop.applyChromeColors(tint: theme.panelTint, border: theme.borderColor)
+        hasShadow = !backdrop.shouldSuppressWindowShadow
+        contentView = backdrop.container
     }
 
     public func present(anchor: NSRect, hotkeyLabel: String, loadingModel: Bool = false) {
@@ -566,12 +607,23 @@ public final class VoiceInputPanel: NSPanel {
         }
 
         let size = NSSize(width: ceil(width), height: ceil(totalHeight))
+        if lastHasTextForRadius != hasText {
+            syncBackdropAppearance(hasText: hasText)
+        }
+        let bleed = backdrop.bleedInset
+        hasShadow = !backdrop.shouldSuppressWindowShadow
+
         let caret = anchorCaret ?? {
             let mouse = NSEvent.mouseLocation
             return NSRect(x: mouse.x, y: mouse.y - 18, width: 1, height: 18)
         }()
         let origin = stableOrigin(size: size, caret: caret)
-        let targetFrame = NSRect(origin: origin, size: size)
+        let targetFrame = NSRect(
+            x: origin.x - bleed,
+            y: origin.y - bleed,
+            width: size.width + bleed * 2,
+            height: size.height + bleed * 2
+        )
         let frameChanged = abs(frame.origin.x - targetFrame.origin.x) > 0.5
             || abs(frame.origin.y - targetFrame.origin.y) > 0.5
             || abs(frame.size.width - targetFrame.size.width) > 0.5

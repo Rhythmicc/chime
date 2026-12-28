@@ -86,8 +86,12 @@ public final class ChimeEngineBridge {
             ChimeNetworkProxy.setProxyURL(cfg.network_proxy)
             CandidatePanel.shared.applyTheme(id: cfg.candidate_theme)
             StatusToastPanel.shared.applyTheme(id: cfg.candidate_theme)
+            VoiceInputPanel.shared.applyTheme(id: cfg.candidate_theme)
+            RewritePreviewPanel.shared.applyTheme(id: cfg.candidate_theme)
             CandidatePanel.shared.applyAppearance(cfg)
             StatusToastPanel.shared.applyAppearance(cfg)
+            VoiceInputPanel.shared.applyAppearance(cfg)
+            RewritePreviewPanel.shared.applyAppearance(cfg)
         }
 
         CandidatePanel.shared.onSelectCandidate = { [weak self] pageRelIdx in
@@ -1374,11 +1378,15 @@ public final class ChimeEngineBridge {
             ChimeNetworkProxy.setProxyURL(config.network_proxy)
             CandidatePanel.shared.applyTheme(id: config.candidate_theme)
             StatusToastPanel.shared.applyTheme(id: config.candidate_theme)
+            VoiceInputPanel.shared.applyTheme(id: config.candidate_theme)
+            RewritePreviewPanel.shared.applyTheme(id: config.candidate_theme)
             let idleSecs = config.voice.effectiveIdleTimeoutSecs
             ChimeVoiceController.shared.syncIdleTimeout(idleSecs)
             RewriteManager.shared.syncIdleTimeout(idleSecs)
             CandidatePanel.shared.applyAppearance(config)
             StatusToastPanel.shared.applyAppearance(config)
+            VoiceInputPanel.shared.applyAppearance(config)
+            RewritePreviewPanel.shared.applyAppearance(config)
             syncMenuBarEnBadge()
         }
         return ok
@@ -1420,11 +1428,15 @@ public final class ChimeEngineBridge {
             ChimeNetworkProxy.setProxyURL(cfg.network_proxy)
             CandidatePanel.shared.applyTheme(id: cfg.candidate_theme)
             StatusToastPanel.shared.applyTheme(id: cfg.candidate_theme)
+            VoiceInputPanel.shared.applyTheme(id: cfg.candidate_theme)
+            RewritePreviewPanel.shared.applyTheme(id: cfg.candidate_theme)
             let idleSecs = cfg.voice.effectiveIdleTimeoutSecs
             ChimeVoiceController.shared.syncIdleTimeout(idleSecs)
             RewriteManager.shared.syncIdleTimeout(idleSecs)
             CandidatePanel.shared.applyAppearance(cfg)
             StatusToastPanel.shared.applyAppearance(cfg)
+            VoiceInputPanel.shared.applyAppearance(cfg)
+            RewritePreviewPanel.shared.applyAppearance(cfg)
             syncMenuBarEnBadge()
         }
     }

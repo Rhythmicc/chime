@@ -71,7 +71,7 @@ public enum CandidateThemePalette: String, CaseIterable, Sendable {
         case .system:
             return NSColor.separatorColor.withAlphaComponent(0.35)
         case .appleNative:
-            return NSColor.separatorColor.withAlphaComponent(0.28)
+            return NSColor.separatorColor.withAlphaComponent(0.22)
         case .mistBlue:
             return Self.dynamic(light: (0.690, 0.800, 0.902, 0.65), dark: (0.310, 0.455, 0.608, 0.50))
         case .celadon:
@@ -137,8 +137,10 @@ public enum CandidateThemePalette: String, CaseIterable, Sendable {
 
     public var normalHoverBackground: NSColor {
         switch self {
-        case .system, .appleNative:
+        case .system:
             return NSColor.quaternaryLabelColor.withAlphaComponent(0.16)
+        case .appleNative:
+            return NSColor.labelColor.withAlphaComponent(0.10)
         default:
             return accentColor.withAlphaComponent(0.11)
         }
@@ -167,7 +169,7 @@ public enum CandidateThemePalette: String, CaseIterable, Sendable {
     public var selectedIndexText: NSColor {
         switch self {
         case .appleNative:
-            return NSColor.white.withAlphaComponent(0.86)
+            return NSColor.white.withAlphaComponent(0.94)
         default:
             return accentColor
         }
@@ -189,6 +191,59 @@ public enum CandidateThemePalette: String, CaseIterable, Sendable {
         default:
             return primaryText.withAlphaComponent(0.45)
         }
+    }
+
+    /// Strict Apple macOS 26/27 Liquid Glass Pinyin (`SCIM`) chrome tokens:
+    /// full-capsule pill, dotless optically centered index digits, zero inter-candidate
+    /// dividers, and a single tall hairline divider before the right chevron.
+    public var usesAppleNativeChrome: Bool {
+        self == .appleNative
+    }
+
+    public var indexSeparator: String {
+        usesAppleNativeChrome ? " " : ". "
+    }
+
+    public var selectedWordWeight: NSFont.Weight {
+        usesAppleNativeChrome ? .medium : .semibold
+    }
+
+    public var indexFontScale: CGFloat {
+        usesAppleNativeChrome ? 0.65 : 0.82
+    }
+
+    public func indexBaselineLift(fontSize: CGFloat) -> CGFloat {
+        guard usesAppleNativeChrome else { return 0 }
+        let idxSize = max(10, round(fontSize * indexFontScale))
+        return round((fontSize - idxSize) * 0.36)
+    }
+
+    public var indexFontWeight: NSFont.Weight {
+        usesAppleNativeChrome ? .regular : .medium
+    }
+
+    public var unselectedIndexText: NSColor {
+        usesAppleNativeChrome
+            ? NSColor.labelColor.withAlphaComponent(0.76)
+            : secondaryText
+    }
+
+    public var chevronTint: NSColor {
+        usesAppleNativeChrome
+            ? NSColor.labelColor.withAlphaComponent(0.84)
+            : secondaryText
+    }
+
+    public var dividerColor: NSColor {
+        NSColor.labelColor.withAlphaComponent(0.20)
+    }
+
+    public var compactItemSpacing: CGFloat {
+        usesAppleNativeChrome ? 2.0 : 6.0
+    }
+
+    public var candidateHorizontalInsetScale: CGFloat {
+        usesAppleNativeChrome ? 0.52 : 0.45
     }
 }
 
@@ -215,7 +270,11 @@ public final class CandidatePanel: NSPanel {
     public var onToggleEnglish: (() -> Void)?
 
     private let backdrop = PanelBackdrop(appearance: .default)
+    private let contentStage = NSView()
+    private let selectionPillHost = LiquidSelectionPillHostView()
     private let rootStack = NSStackView()
+    private var selectedCellView: NSView?
+    private var renderedCells: [(cell: ClickableCandidateView, label: NSTextField, item: ChimeCandidate, displayNumber: Int?)] = []
     private var theme: CandidateThemePalette = .system
     private var chromeAppearance: PanelAppearance = .default
     private var cornerStyle: CornerStyle = .fallback
@@ -229,7 +288,7 @@ public final class CandidatePanel: NSPanel {
     private var sessionPlacedAbove: Bool?
     private var lastAnchorScreenFrame: NSRect?
 
-    private struct RenderedSnapshot: Equatable {
+    struct RenderedSnapshot: Equatable {
         let candidateKeys: [String]
         let highlightedIndex: Int
         let pageIndex: Int
@@ -243,6 +302,50 @@ public final class CandidatePanel: NSPanel {
         let theme: CandidateThemePalette
     }
     private var lastRenderedSnapshot: RenderedSnapshot?
+
+    /// Returns `true` when the selection pill should glide smoothly (arrow/Tab navigation within
+    /// the same visible page/grid) rather than snapping immediately (new keystrokes, page turns,
+    /// layout switches, initial appearance, or Reduce Motion accessibility setting).
+    static func shouldAnimateSelectionSlide(
+        previous: RenderedSnapshot?,
+        current: RenderedSnapshot,
+        wasVisible: Bool,
+        reduceMotion: Bool
+    ) -> Bool {
+        guard wasVisible, !reduceMotion, let prev = previous else { return false }
+        return prev.candidateKeys == current.candidateKeys
+            && prev.pageIndex == current.pageIndex
+            && prev.gridExpanded == current.gridExpanded
+            && prev.candidateLayout == current.candidateLayout
+            && prev.candidateFontSize == current.candidateFontSize
+            && prev.theme == current.theme
+            && prev.highlightedIndex != current.highlightedIndex
+    }
+
+    /// Returns `true` when only the highlighted candidate index changed on the already-visible
+    /// panel, allowing an in-place 120fps label crossfade + fluid pill glide with zero view teardown.
+    static func canUpdateHighlightInPlace(
+        previous: RenderedSnapshot?,
+        current: RenderedSnapshot,
+        wasVisible: Bool,
+        cellCount: Int
+    ) -> Bool {
+        guard wasVisible, let prev = previous, cellCount > 0 else { return false }
+        guard prev.highlightedIndex != current.highlightedIndex,
+              prev.highlightedIndex >= 0, prev.highlightedIndex < cellCount,
+              current.highlightedIndex >= 0, current.highlightedIndex < cellCount
+        else { return false }
+        return prev.candidateKeys == current.candidateKeys
+            && prev.pageIndex == current.pageIndex
+            && prev.totalPages == current.totalPages
+            && prev.gridExpanded == current.gridExpanded
+            && prev.ghostText == current.ghostText
+            && prev.inlineEnglishMode == current.inlineEnglishMode
+            && prev.chinesePunctuation == current.chinesePunctuation
+            && prev.candidateLayout == current.candidateLayout
+            && prev.candidateFontSize == current.candidateFontSize
+            && prev.theme == current.theme
+    }
 
     /// Returns the currently locked composition caret anchor if the panel is visible.
     public var activeAnchorCaret: NSRect? {
@@ -298,6 +401,23 @@ public final class CandidatePanel: NSPanel {
             display: true
         )
         lastBleedInset = inset
+        if let selectedCell = selectedCellView {
+            self.contentView?.layoutSubtreeIfNeeded()
+            let pillRect = selectedCell.convert(selectedCell.bounds, to: contentStage)
+            let isFullCapsule = theme.usesAppleNativeChrome
+                && lastRenderedSnapshot?.gridExpanded != true
+                && lastRenderedSnapshot?.candidateLayout != "vertical"
+                && cornerStyle.cellRadius >= floor(lastCellHeight / 2) - 0.5
+            selectionPillHost.glide(
+                to: pillRect,
+                cornerRadius: cornerStyle.cellRadius,
+                fullCapsule: isFullCapsule,
+                theme: theme,
+                appearance: self.effectiveAppearance,
+                animated: false,
+                reduceMotion: true
+            )
+        }
         refreshWindowShadow()
     }
 
@@ -319,14 +439,33 @@ public final class CandidatePanel: NSPanel {
         self.hasShadow = true
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
+        contentStage.translatesAutoresizingMaskIntoConstraints = false
+
+        selectionPillHost.translatesAutoresizingMaskIntoConstraints = false
+        contentStage.addSubview(selectionPillHost)
+        NSLayoutConstraint.activate([
+            selectionPillHost.leadingAnchor.constraint(equalTo: contentStage.leadingAnchor),
+            selectionPillHost.trailingAnchor.constraint(equalTo: contentStage.trailingAnchor),
+            selectionPillHost.topAnchor.constraint(equalTo: contentStage.topAnchor),
+            selectionPillHost.bottomAnchor.constraint(equalTo: contentStage.bottomAnchor)
+        ])
+
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
         rootStack.spacing = 6
         rootStack.edgeInsets = backdrop.contentInsets
         rootStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStage.addSubview(rootStack)
+        NSLayoutConstraint.activate([
+            rootStack.leadingAnchor.constraint(equalTo: contentStage.leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: contentStage.trailingAnchor),
+            rootStack.topAnchor.constraint(equalTo: contentStage.topAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: contentStage.bottomAnchor)
+        ])
 
-        // The backdrop owns the tint overlay and the material view; only the stack is ours.
-        backdrop.install(contentHost: rootStack)
+        // The backdrop owns the tint overlay and the material view; contentStage layers the
+        // sliding selection pill strictly beneath rootStack's transparent candidate cells.
+        backdrop.install(contentHost: contentStage)
         // Never touch the container's autoresizing: it must track the window frame or content stops resizing.
         self.contentView = backdrop.container
         refreshChromeColors()
@@ -346,6 +485,7 @@ public final class CandidatePanel: NSPanel {
 
         let wasVisible = self.isVisible
         let previousFrame = self.frame
+        let previousSnapshot = self.lastRenderedSnapshot
         let snapshot = RenderedSnapshot(
             candidateKeys: candidates.map { "\($0.text)\u{001F}\($0.kind)" },
             highlightedIndex: response.highlighted_index,
@@ -364,14 +504,100 @@ public final class CandidatePanel: NSPanel {
         }
         lastRenderedSnapshot = snapshot
 
+        let fontSize = CGFloat(max(13, min(48, response.candidate_font_size)))
+        let isCompactAppleCapsule = theme.usesAppleNativeChrome
+            && !response.grid_expanded
+            && response.candidate_layout != "vertical"
+            && !candidates.isEmpty
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        // Fast 120fps in-place highlight path: when arrow/Tab keys move selection within the exact
+        // same visible page/grid, NEVER tear down views or relayout Auto Layout. Smoothly crossfade
+        // only the affected candidate labels while gliding the Liquid Glass droplet underneath!
+        if Self.canUpdateHighlightInPlace(
+            previous: previousSnapshot,
+            current: snapshot,
+            wasVisible: wasVisible,
+            cellCount: renderedCells.count
+        ), let prev = previousSnapshot {
+            let oldIdx = prev.highlightedIndex
+            let newIdx = snapshot.highlightedIndex
+            var affected = Set<Int>([oldIdx, newIdx])
+            if response.grid_expanded && (oldIdx / 5) != (newIdx / 5) {
+                let oldRowStart = (oldIdx / 5) * 5
+                let newRowStart = (newIdx / 5) * 5
+                for offset in 0..<5 {
+                    if oldRowStart + offset < renderedCells.count { affected.insert(oldRowStart + offset) }
+                    if newRowStart + offset < renderedCells.count { affected.insert(newRowStart + offset) }
+                }
+            }
+            let newActiveRow = newIdx / 5
+            for idx in affected {
+                let entry = renderedCells[idx]
+                let isSel = idx == newIdx
+                let displayNum: Int? = if response.grid_expanded {
+                    (idx / 5 == newActiveRow) ? ((idx % 5) + 1) : nil
+                } else {
+                    entry.displayNumber
+                }
+                renderedCells[idx].displayNumber = displayNum
+                let baseBg: NSColor = isSel ? .clear : theme.normalBackground
+                let hoverBg: NSColor = isSel
+                    ? (theme.usesAppleNativeChrome
+                        ? NSColor.black.withAlphaComponent(0.10)
+                        : theme.selectedHoverBackground.withAlphaComponent(0.35))
+                    : theme.normalHoverBackground
+                entry.cell.updateColors(normal: baseBg, hover: hoverBg)
+                if !reduceMotion {
+                    let fade = CATransition()
+                    fade.type = .fade
+                    fade.duration = 0.14
+                    fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    entry.label.wantsLayer = true
+                    entry.label.layer?.add(fade, forKey: "chimeLabelCrossfade")
+                }
+                entry.label.attributedStringValue = formatCandidate(
+                    displayNumber: displayNum,
+                    item: entry.item,
+                    isSelected: isSel,
+                    fontSize: fontSize
+                )
+            }
+            let targetCell = renderedCells[newIdx].cell
+            selectedCellView = targetCell
+            let pillFrame = targetCell.convert(targetCell.bounds, to: contentStage)
+            let isFullCapsule = isCompactAppleCapsule
+                && cornerStyle.cellRadius >= floor(lastCellHeight / 2) - 0.5
+            selectionPillHost.glide(
+                to: pillFrame,
+                cornerRadius: cornerStyle.cellRadius,
+                fullCapsule: isFullCapsule,
+                theme: theme,
+                appearance: self.effectiveAppearance,
+                animated: !reduceMotion,
+                reduceMotion: reduceMotion
+            )
+            return
+        }
+
+        let shouldSlideSelection = Self.shouldAnimateSelectionSlide(
+            previous: previousSnapshot,
+            current: snapshot,
+            wasVisible: wasVisible,
+            reduceMotion: reduceMotion
+        )
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
 
         refreshChromeColors()
+        selectedCellView = nil
+        renderedCells.removeAll(keepingCapacity: true)
         rootStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let fontSize = CGFloat(max(13, min(48, response.candidate_font_size)))
-        let lockedCellHeight = CandidateAppearance.cellHeight(fontSize: fontSize)
+        let lockedCellHeight = CandidateAppearance.cellHeight(
+            fontSize: fontSize,
+            compactAppleCapsule: isCompactAppleCapsule
+        )
         let activeScreenWidth = Self.screen(for: caretRect.origin)?.visibleFrame.width ?? 1440.0
         lastCellHeight = lockedCellHeight
         recomputeCornerStyle()
@@ -451,8 +677,33 @@ public final class CandidatePanel: NSPanel {
             self.contentView?.needsDisplay = true
         }
         lastBleedInset = bleed
+
+        // Position the unified sliding selection pill directly behind the active candidate cell.
+        self.contentView?.layoutSubtreeIfNeeded()
+        var pendingPillFrame: NSRect?
+        if let selectedCell = selectedCellView {
+            pendingPillFrame = selectedCell.convert(selectedCell.bounds, to: contentStage)
+        } else {
+            selectionPillHost.hidePill()
+        }
+
         if !wasVisible {
             self.orderFrontRegardless()
+        }
+        CATransaction.commit()
+
+        if let pillFrame = pendingPillFrame {
+            let isFullCapsule = isCompactAppleCapsule
+                && cornerStyle.cellRadius >= floor(lockedCellHeight / 2) - 0.5
+            selectionPillHost.glide(
+                to: pillFrame,
+                cornerRadius: cornerStyle.cellRadius,
+                fullCapsule: isFullCapsule,
+                theme: theme,
+                appearance: self.effectiveAppearance,
+                animated: shouldSlideSelection,
+                reduceMotion: reduceMotion
+            )
         }
     }
 
@@ -461,6 +712,9 @@ public final class CandidatePanel: NSPanel {
         sessionPlacedAbove = nil
         lastAnchorScreenFrame = nil
         lastRenderedSnapshot = nil
+        selectedCellView = nil
+        renderedCells.removeAll(keepingCapacity: true)
+        selectionPillHost.hidePill()
         if self.isVisible {
             self.orderOut(nil)
         }
@@ -529,12 +783,34 @@ public final class CandidatePanel: NSPanel {
 
     // MARK: - 2. Compact 1x5 Candidate Bar
 
+    private func makeHairlineDivider(vertical: Bool, length: CGFloat) -> NSView {
+        let line = NSView()
+        line.wantsLayer = true
+        line.translatesAutoresizingMaskIntoConstraints = false
+        self.effectiveAppearance.performAsCurrentDrawingAppearance {
+            line.layer?.backgroundColor = theme.dividerColor.cgColor
+        }
+        if vertical {
+            NSLayoutConstraint.activate([
+                line.widthAnchor.constraint(equalToConstant: 1.0),
+                line.heightAnchor.constraint(equalToConstant: max(10.0, length))
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                line.heightAnchor.constraint(equalToConstant: 1.0)
+            ])
+        }
+        return line
+    }
+
     private func buildCompactBar(response: ChimeResponse, fontSize: CGFloat, cellHeight: CGFloat) {
         let isVertical = response.candidate_layout == "vertical"
         let bar = NSStackView()
         bar.orientation = isVertical ? .vertical : .horizontal
-        bar.alignment = isVertical ? .leading : .centerY
-        bar.spacing = 6
+        bar.alignment = isVertical ? .width : .centerY
+        bar.spacing = isVertical
+            ? (theme.usesAppleNativeChrome ? 2.0 : 4.0)
+            : theme.compactItemSpacing
 
         for (idx, item) in response.candidates.enumerated() {
             let isSelected = idx == response.highlighted_index
@@ -545,27 +821,61 @@ public final class CandidatePanel: NSPanel {
                 isSelected: isSelected,
                 fontSize: fontSize,
                 fixedWidth: nil,
-                fixedHeight: cellHeight
+                fixedHeight: cellHeight,
+                fullWidth: isVertical
             )
             bar.addArrangedSubview(pill)
         }
 
         if response.total_pages > 1 {
+            if !isVertical && theme.usesAppleNativeChrome {
+                let trailingGap = NSView()
+                trailingGap.translatesAutoresizingMaskIntoConstraints = false
+                trailingGap.widthAnchor.constraint(equalToConstant: 4.0).isActive = true
+                bar.addArrangedSubview(trailingGap)
+                bar.addArrangedSubview(
+                    makeHairlineDivider(vertical: true, length: round(cellHeight * 0.68))
+                )
+            } else if isVertical && theme.usesAppleNativeChrome {
+                bar.addArrangedSubview(makeHairlineDivider(vertical: false, length: 0))
+            }
+
             let controls = NSStackView()
             controls.orientation = .horizontal
             controls.alignment = .centerY
-            controls.spacing = 5
+            controls.spacing = 4
             controls.translatesAutoresizingMaskIntoConstraints = false
-            controls.heightAnchor.constraint(equalToConstant: cellHeight).isActive = true
+            controls.heightAnchor.constraint(equalToConstant: isVertical ? max(22.0, cellHeight - 4.0) : cellHeight).isActive = true
 
+            if isVertical {
+                let leftSpacer = NSView()
+                leftSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                controls.addArrangedSubview(leftSpacer)
+            }
+
+            let isFullCapsule = cornerStyle.cellRadius >= floor(cellHeight / 2) - 0.5
             let expandBtn = buildSmallButton(
                 title: "⌄",
                 tooltip: "按下键 ↓ 展开 5×5 候选面板",
-                symbolName: "chevron.down"
+                symbolName: "chevron.down",
+                symbolPointSize: theme.usesAppleNativeChrome ? max(11.5, round(fontSize * 0.74)) : 11,
+                symbolTint: theme.chevronTint,
+                transparentNormal: theme.usesAppleNativeChrome,
+                horizontalPadding: theme.usesAppleNativeChrome && !isVertical ? 9.0 : 6.0,
+                customCornerRadius: theme.usesAppleNativeChrome && !isVertical ? cornerStyle.cellRadius : nil,
+                circularCornerCurve: theme.usesAppleNativeChrome && !isVertical && isFullCapsule,
+                fixedHeight: theme.usesAppleNativeChrome && !isVertical ? cellHeight : nil
             ) { [weak self] in
                 self?.onToggleGrid?()
             }
             controls.addArrangedSubview(expandBtn)
+
+            if isVertical {
+                let rightSpacer = NSView()
+                rightSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                controls.addArrangedSubview(rightSpacer)
+            }
+
             bar.addArrangedSubview(controls)
         }
         rootStack.addArrangedSubview(bar)
@@ -733,10 +1043,17 @@ public final class CandidatePanel: NSPanel {
         fixedWidth: CGFloat?,
         maxWidth: CGFloat? = nil,
         fixedHeight: CGFloat,
-        prioritizeFullWidth: Bool = false
+        prioritizeFullWidth: Bool = false,
+        fullWidth: Bool = false
     ) -> NSView {
-        let baseBg = isSelected ? theme.selectedBackground : theme.normalBackground
-        let hoverBg = isSelected ? theme.selectedHoverBackground : theme.normalHoverBackground
+        // Selected cell leaves its own normal background transparent because `selectionPillView`
+        // renders the sliding selection pill directly behind it.
+        let baseBg: NSColor = isSelected ? .clear : theme.normalBackground
+        let hoverBg: NSColor = isSelected
+            ? (theme.usesAppleNativeChrome
+                ? NSColor.black.withAlphaComponent(0.10)
+                : theme.selectedHoverBackground.withAlphaComponent(0.35))
+            : theme.normalHoverBackground
         let container = ClickableCandidateView(
             candidateIndex: clickIndex,
             normalColor: baseBg,
@@ -744,10 +1061,16 @@ public final class CandidatePanel: NSPanel {
         ) { [weak self] clickedIdx in
             self?.onSelectCandidate?(clickedIdx)
         }
+        let isFullCapsule = theme.usesAppleNativeChrome
+            && !fullWidth
+            && cornerStyle.cellRadius >= floor(fixedHeight / 2) - 0.5
         container.wantsLayer = true
-        cornerStyle.applyCell(to: container.layer)
+        cornerStyle.applyCell(to: container.layer, fullCapsule: isFullCapsule)
         self.effectiveAppearance.performAsCurrentDrawingAppearance {
             container.layer?.backgroundColor = baseBg.cgColor
+        }
+        if isSelected {
+            selectedCellView = container
         }
 
         let label = NSTextField(
@@ -774,16 +1097,24 @@ public final class CandidatePanel: NSPanel {
             container.setContentHuggingPriority(.defaultLow, for: .horizontal)
         }
         container.addSubview(label)
+        renderedCells.append((cell: container, label: label, item: item, displayNumber: displayNumber))
 
-        let horizontalInset = max(7.0, round(fontSize * 0.45))
+        let horizontalInset = max(7.0, round(fontSize * theme.candidateHorizontalInsetScale))
+        let trailingConstraint: NSLayoutConstraint = if fullWidth {
+            label.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -horizontalInset)
+        } else {
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -horizontalInset)
+        }
         var constraints = [
             container.heightAnchor.constraint(equalToConstant: fixedHeight),
             label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: horizontalInset),
-            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -horizontalInset),
+            trailingConstraint,
             label.centerYAnchor.constraint(equalTo: container.centerYAnchor)
         ]
         if let fixedWidth {
             constraints.append(container.widthAnchor.constraint(greaterThanOrEqualToConstant: fixedWidth))
+        } else if fullWidth {
+            constraints.append(container.widthAnchor.constraint(greaterThanOrEqualToConstant: max(124.0, ceil(fontSize * 7.5))))
         }
         if let maxWidth {
             constraints.append(container.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth))
@@ -799,17 +1130,29 @@ public final class CandidatePanel: NSPanel {
         fontSize: CGFloat
     ) -> NSAttributedString {
         let result = NSMutableAttributedString()
-        let idxSize = max(11, round(fontSize * 0.82))
+        let idxSize = max(10, round(fontSize * theme.indexFontScale))
         if let num = displayNumber {
-            let indexAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: idxSize, weight: .medium),
-                .foregroundColor: isSelected ? theme.selectedIndexText : theme.secondaryText
+            var indexAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: idxSize, weight: theme.indexFontWeight),
+                .foregroundColor: isSelected ? theme.selectedIndexText : theme.unselectedIndexText
             ]
-            result.append(NSAttributedString(string: "\(num). ", attributes: indexAttrs))
+            if theme.usesAppleNativeChrome {
+                indexAttrs[.baselineOffset] = theme.indexBaselineLift(fontSize: fontSize)
+            }
+            result.append(NSAttributedString(string: "\(num)", attributes: indexAttrs))
+
+            var sepAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: idxSize, weight: theme.indexFontWeight),
+                .foregroundColor: isSelected ? theme.selectedIndexText : theme.unselectedIndexText
+            ]
+            if theme.usesAppleNativeChrome {
+                sepAttrs[.kern] = 1.5
+            }
+            result.append(NSAttributedString(string: theme.indexSeparator, attributes: sepAttrs))
         }
 
         var wordAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: fontSize, weight: isSelected ? .semibold : .regular),
+            .font: NSFont.systemFont(ofSize: fontSize, weight: isSelected ? theme.selectedWordWeight : .regular),
             .foregroundColor: isSelected ? theme.selectedPrimaryText : theme.primaryText
         ]
         if item.kind == "TypoCorrected" {
@@ -858,14 +1201,35 @@ public final class CandidatePanel: NSPanel {
         title: String,
         tooltip: String,
         symbolName: String? = nil,
+        symbolPointSize: CGFloat = 11,
+        symbolTint: NSColor? = nil,
+        transparentNormal: Bool = false,
+        horizontalPadding: CGFloat = 6,
+        customCornerRadius: CGFloat? = nil,
+        circularCornerCurve: Bool = false,
+        fixedHeight: CGFloat? = nil,
         action: @escaping () -> Void
     ) -> NSView {
-        let btn = ClickableActionView(hoverEnabled: true, onClick: action)
+        let normalBg: NSColor = transparentNormal ? .clear : theme.normalHoverBackground
+        let hoverBg: NSColor = transparentNormal
+            ? theme.normalHoverBackground
+            : NSColor.quaternaryLabelColor.withAlphaComponent(0.32)
+        let btn = ClickableActionView(
+            hoverEnabled: true,
+            normalColor: normalBg,
+            hoverColor: hoverBg,
+            onClick: action
+        )
         btn.toolTip = tooltip
         btn.wantsLayer = true
-        cornerStyle.applyBadge(to: btn.layer)
+        if let customCornerRadius {
+            btn.layer?.cornerRadius = customCornerRadius
+            btn.layer?.cornerCurve = circularCornerCurve ? .circular : .continuous
+        } else {
+            cornerStyle.applyBadge(to: btn.layer)
+        }
         self.effectiveAppearance.performAsCurrentDrawingAppearance {
-            btn.layer?.backgroundColor = theme.normalHoverBackground.cgColor
+            btn.layer?.backgroundColor = normalBg.cgColor
         }
 
         let font = NSFont.systemFont(ofSize: 11, weight: .medium)
@@ -874,31 +1238,37 @@ public final class CandidatePanel: NSPanel {
         if let symbolName {
             let icon = NSImageView()
             icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium))
-            icon.contentTintColor = theme.secondaryText
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: symbolPointSize, weight: .medium))
+            icon.contentTintColor = symbolTint ?? theme.secondaryText
             // A symbol's intrinsic height is the image, not the font, so borrow a text label's height.
             let probe = NSTextField(labelWithString: title)
             probe.font = font
             // Read the probe as a constant: a constraint to a detached view dangles once ARC frees it.
             extraConstraints.append(
-                icon.heightAnchor.constraint(equalToConstant: ceil(probe.intrinsicContentSize.height))
+                icon.heightAnchor.constraint(equalToConstant: ceil(max(probe.intrinsicContentSize.height, symbolPointSize + 2)))
             )
             content = icon
         } else {
             let lbl = NSTextField(labelWithString: title)
             lbl.font = font
-            lbl.textColor = theme.secondaryText
+            lbl.textColor = symbolTint ?? theme.secondaryText
             content = lbl
         }
         content.translatesAutoresizingMaskIntoConstraints = false
         btn.addSubview(content)
-        NSLayoutConstraint.activate(extraConstraints + [
-            content.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 6),
-            content.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -6),
+        var layoutConstraints = extraConstraints + [
+            content.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: horizontalPadding),
+            content.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -horizontalPadding)
+        ]
+        if let fixedHeight {
+            layoutConstraints.append(btn.heightAnchor.constraint(equalToConstant: fixedHeight))
+            layoutConstraints.append(content.centerYAnchor.constraint(equalTo: btn.centerYAnchor))
+        } else {
             // Top/bottom (not centerY) give the button its height; a symbol centers itself inside.
-            content.topAnchor.constraint(equalTo: btn.topAnchor, constant: 3),
-            content.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -3)
-        ])
+            layoutConstraints.append(content.topAnchor.constraint(equalTo: btn.topAnchor, constant: 3))
+            layoutConstraints.append(content.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -3))
+        }
+        NSLayoutConstraint.activate(layoutConstraints)
         return btn
     }
 
@@ -993,10 +1363,12 @@ public final class StatusToastPanel: NSPanel {
     private func applyLabelPadding() {
         // Order matches construction: [leading, trailing, top, bottom].
         guard labelPadding.count == 4 else { return }
-        labelPadding[0].constant = chromeAppearance.paddingH
-        labelPadding[1].constant = -chromeAppearance.paddingH
-        labelPadding[2].constant = chromeAppearance.paddingV
-        labelPadding[3].constant = -chromeAppearance.paddingV
+        let hPad = max(chromeAppearance.paddingH, 9)
+        let vPad = max(chromeAppearance.paddingV, 5)
+        labelPadding[0].constant = hPad
+        labelPadding[1].constant = -hPad
+        labelPadding[2].constant = vPad
+        labelPadding[3].constant = -vPad
     }
 
     private init() {
@@ -1091,8 +1463,8 @@ public final class StatusToastPanel: NSPanel {
 @MainActor
 private final class ClickableCandidateView: NSView {
     private let candidateIndex: Int
-    private let normalColor: NSColor
-    private let hoverColor: NSColor
+    private var normalColor: NSColor
+    private var hoverColor: NSColor
     private let onClick: (Int) -> Void
 
     init(
@@ -1107,6 +1479,14 @@ private final class ClickableCandidateView: NSView {
         self.onClick = onClick
         super.init(frame: .zero)
         self.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    func updateColors(normal: NSColor, hover: NSColor) {
+        self.normalColor = normal
+        self.hoverColor = hover
+        self.effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.layer?.backgroundColor = normal.cgColor
+        }
     }
 
     @available(*, unavailable)
@@ -1143,10 +1523,19 @@ private final class ClickableCandidateView: NSView {
 @MainActor
 private final class ClickableActionView: NSView {
     private let hoverEnabled: Bool
+    private let normalColor: NSColor
+    private let hoverColor: NSColor
     private let onClick: () -> Void
 
-    init(hoverEnabled: Bool = false, onClick: @escaping () -> Void) {
+    init(
+        hoverEnabled: Bool = false,
+        normalColor: NSColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.18),
+        hoverColor: NSColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.32),
+        onClick: @escaping () -> Void
+    ) {
         self.hoverEnabled = hoverEnabled
+        self.normalColor = normalColor
+        self.hoverColor = hoverColor
         self.onClick = onClick
         super.init(frame: .zero)
         self.translatesAutoresizingMaskIntoConstraints = false
@@ -1173,15 +1562,201 @@ private final class ClickableActionView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         guard hoverEnabled else { return }
-        layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.32).cgColor
+        self.effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = hoverColor.cgColor
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
         guard hoverEnabled else { return }
-        layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.18).cgColor
+        self.effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = normalColor.cgColor
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
         onClick()
+    }
+}
+
+/// Pure-`CALayer` 120Hz Liquid Glass selection droplet host pinned directly beneath `rootStack`.
+///
+/// Uses a centered (`anchorPoint = (0.5, 0.5)`) shadow-bearing `pillLayer` with a clipped
+/// flat-colored `surfaceLayer` so arrow-key navigation glides with organic stretch, lens lift,
+/// and mid-flight momentum continuity while keeping pure flat Apple accent blue.
+@MainActor
+private final class LiquidSelectionPillHostView: NSView {
+    private let pillLayer = CALayer()
+    private let surfaceLayer = CALayer()
+    private var isPillVisible = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        pillLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        pillLayer.masksToBounds = false
+        pillLayer.isHidden = true
+
+        surfaceLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        surfaceLayer.masksToBounds = true
+
+        pillLayer.addSublayer(surfaceLayer)
+        layer?.addSublayer(pillLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func hidePill() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pillLayer.removeAllAnimations()
+        surfaceLayer.removeAllAnimations()
+        pillLayer.isHidden = true
+        isPillVisible = false
+        CATransaction.commit()
+    }
+
+    func glide(
+        to targetFrame: NSRect,
+        cornerRadius: CGFloat,
+        fullCapsule: Bool,
+        theme: CandidateThemePalette,
+        appearance: NSAppearance,
+        animated: Bool,
+        reduceMotion: Bool
+    ) {
+        let shouldAnimate = animated && !reduceMotion && isPillVisible && !pillLayer.isHidden
+        let targetCenter = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+        let targetBounds = CGRect(origin: .zero, size: targetFrame.size)
+        let targetSurfaceCenter = CGPoint(x: targetBounds.width * 0.5, y: targetBounds.height * 0.5)
+
+        let fromPillPres = pillLayer.presentation() ?? pillLayer
+        let fromPos = fromPillPres.position
+        let fromBounds = fromPillPres.bounds
+        let fromSurfacePres = surfaceLayer.presentation() ?? surfaceLayer
+        let fromSurfacePos = fromSurfacePres.position
+        let fromSurfaceBounds = fromSurfacePres.bounds
+
+        let curve: CALayerCornerCurve = fullCapsule ? .circular : .continuous
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        appearance.performAsCurrentDrawingAppearance {
+            surfaceLayer.backgroundColor = theme.selectedBackground.cgColor
+            if theme.usesAppleNativeChrome {
+                surfaceLayer.borderWidth = 0.5
+                surfaceLayer.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
+                pillLayer.shadowColor = theme.selectedBackground.cgColor
+                pillLayer.shadowOpacity = 0.22
+                pillLayer.shadowRadius = 5.0
+                pillLayer.shadowOffset = .zero
+            } else {
+                surfaceLayer.borderWidth = 0
+                surfaceLayer.borderColor = nil
+                pillLayer.shadowOpacity = 0.0
+            }
+        }
+
+        surfaceLayer.cornerRadius = cornerRadius
+        surfaceLayer.cornerCurve = curve
+        pillLayer.cornerRadius = cornerRadius
+        pillLayer.cornerCurve = curve
+
+        pillLayer.isHidden = false
+        isPillVisible = true
+        pillLayer.position = targetCenter
+        pillLayer.bounds = targetBounds
+        pillLayer.transform = CATransform3DIdentity
+        surfaceLayer.position = targetSurfaceCenter
+        surfaceLayer.bounds = targetBounds
+
+        if !shouldAnimate {
+            pillLayer.removeAllAnimations()
+            surfaceLayer.removeAllAnimations()
+        }
+        CATransaction.commit()
+
+        guard shouldAnimate else { return }
+
+        // 1. Silky fluid position spring (organic deceleration + mid-flight momentum continuity).
+        let posSpring = CASpringAnimation(keyPath: "position")
+        posSpring.mass = 1.0
+        posSpring.stiffness = 260.0
+        posSpring.damping = 22.5
+        posSpring.initialVelocity = 0.0
+        posSpring.fromValue = NSValue(point: fromPos)
+        posSpring.toValue = NSValue(point: targetCenter)
+        posSpring.duration = posSpring.settlingDuration
+        posSpring.fillMode = .backwards
+        pillLayer.add(posSpring, forKey: "chimeLiquidPos")
+
+        // 2. Slightly softer bounds spring so pill width flows smoothly into destination word length.
+        let boundsSpring = CASpringAnimation(keyPath: "bounds")
+        boundsSpring.mass = 1.0
+        boundsSpring.stiffness = 235.0
+        boundsSpring.damping = 21.0
+        boundsSpring.initialVelocity = 0.0
+        boundsSpring.fromValue = NSValue(rect: fromBounds)
+        boundsSpring.toValue = NSValue(rect: targetBounds)
+        boundsSpring.duration = boundsSpring.settlingDuration
+        boundsSpring.fillMode = .backwards
+        pillLayer.add(boundsSpring, forKey: "chimeLiquidBounds")
+
+        let surfBoundsAnim = CASpringAnimation(keyPath: "bounds")
+        surfBoundsAnim.mass = 1.0
+        surfBoundsAnim.stiffness = 235.0
+        surfBoundsAnim.damping = 21.0
+        surfBoundsAnim.fromValue = NSValue(rect: fromSurfaceBounds)
+        surfBoundsAnim.toValue = NSValue(rect: targetBounds)
+        surfBoundsAnim.duration = surfBoundsAnim.settlingDuration
+        surfBoundsAnim.fillMode = .backwards
+        surfaceLayer.add(surfBoundsAnim, forKey: "chimeSurfaceBounds")
+
+        let surfPosAnim = CASpringAnimation(keyPath: "position")
+        surfPosAnim.mass = 1.0
+        surfPosAnim.stiffness = 235.0
+        surfPosAnim.damping = 21.0
+        surfPosAnim.fromValue = NSValue(point: fromSurfacePos)
+        surfPosAnim.toValue = NSValue(point: targetSurfaceCenter)
+        surfPosAnim.duration = surfPosAnim.settlingDuration
+        surfPosAnim.fillMode = .backwards
+        surfaceLayer.add(surfPosAnim, forKey: "chimeSurfacePos")
+
+        // 3. Liquid droplet stretch along the travel axis + subtle optical glass lens lift.
+        let dx = targetCenter.x - fromPos.x
+        let dy = targetCenter.y - fromPos.y
+        let dist = hypot(dx, dy)
+        if dist > 4.0 {
+            let stretchX: CGFloat
+            let liftY: CGFloat
+            if abs(dx) >= abs(dy) {
+                stretchX = 1.0 + min(0.15, dist / 280.0)
+                liftY = 1.035
+            } else {
+                stretchX = 1.025
+                liftY = 1.0 + min(0.13, dist / 240.0)
+            }
+            let morphAnim = CAKeyframeAnimation(keyPath: "transform")
+            morphAnim.values = [
+                NSValue(caTransform3D: CATransform3DIdentity),
+                NSValue(caTransform3D: CATransform3DMakeScale(stretchX, liftY, 1.0)),
+                NSValue(caTransform3D: CATransform3DMakeScale(0.985, 0.992, 1.0)),
+                NSValue(caTransform3D: CATransform3DIdentity)
+            ]
+            morphAnim.keyTimes = [0.0, 0.28, 0.68, 1.0]
+            morphAnim.timingFunctions = [
+                CAMediaTimingFunction(name: .easeOut),
+                CAMediaTimingFunction(name: .easeInEaseOut),
+                CAMediaTimingFunction(name: .easeOut)
+            ]
+            morphAnim.duration = 0.28
+            pillLayer.add(morphAnim, forKey: "chimeLiquidMorph")
+        }
     }
 }

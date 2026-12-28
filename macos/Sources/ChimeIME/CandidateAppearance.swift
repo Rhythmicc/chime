@@ -37,6 +37,33 @@ enum CandidateAppearance {
         ceil(fontSize * 1.48) + 8.0
     }
 
+    /// Sleeker even-height row for Apple's macOS 26/27 Liquid Glass full-capsule horizontal bar
+    /// (e.g. 15 pt -> 24 pt, 16 pt -> 26 pt, 20 pt -> 32 pt).
+    static func cellHeight(fontSize: CGFloat, compactAppleCapsule: Bool) -> CGFloat {
+        guard compactAppleCapsule else { return cellHeight(fontSize: fontSize) }
+        let raw = ceil(fontSize * 1.32) + 4.0
+        return Int(raw) % 2 == 0 ? raw : raw + 1.0
+    }
+
+    /// Applies the Apple Native Liquid Glass capsule chrome preset (`theme`, `material`,
+    /// concentric `panel_radius` and `padding_v`/`padding_h`) while preserving the user's
+    /// chosen `candidate_font_size`, `page_size`, and `candidate_layout`.
+    static func applyAppleNativePreset(to config: inout ChimeConfigDTO, glassSupported: Bool) {
+        config.candidate_theme = "apple_native"
+        config.candidate_material = glassSupported ? "glass" : "vibrancy"
+        if config.candidate_layout == "vertical" {
+            config.candidate_padding_v = 4.0
+            config.candidate_padding_h = 4.0
+            config.candidate_panel_radius = 14.0
+        } else {
+            config.candidate_padding_v = 3.0
+            config.candidate_padding_h = 3.0
+            let fontSize = CGFloat(min(48, max(13, config.candidate_font_size)))
+            let cellH = cellHeight(fontSize: fontSize, compactAppleCapsule: true)
+            config.candidate_panel_radius = Double(clampedRadius(24, height: cellH + 6.0))
+        }
+    }
+
     /// 圆角唯一解析入口，宿主与预览共用，内层由夹取后的面板半径派生。详见 docs/candidate-corner-geometry.md
     static func cornerStyle(
         panelRadius: CGFloat,
@@ -66,10 +93,10 @@ struct CornerStyle {
 
     static let fallback = CornerStyle(panelRadius: 11, cellRadius: 6, badgeRadius: 5, continuous: true)
 
-    func applyCell(to layer: CALayer?) {
+    func applyCell(to layer: CALayer?, fullCapsule: Bool = false) {
         guard let layer else { return }
         layer.cornerRadius = cellRadius
-        layer.cornerCurve = continuous ? .continuous : .circular
+        layer.cornerCurve = (fullCapsule || !continuous) ? .circular : .continuous
     }
 
     func applyBadge(to layer: CALayer?) {

@@ -346,7 +346,7 @@ public final class PanelBackdrop {
                 // Glass has no border concept and always draws its own lit edge; tint is the only coloring hook.
                 glass.style = .regular
                 glass.cornerRadius = radius
-                glass.tintColor = tint
+                glass.tintColor = (tint == .clear) ? nil : tint
                 return
             }
             #endif

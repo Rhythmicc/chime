@@ -8,6 +8,7 @@ private final class RewriteActionPill: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let onClick: () -> Void
     private let accented: Bool
+    private var isHovered = false
 
     init(keyText: String, titleText: String, accented: Bool = false, onClick: @escaping () -> Void) {
         self.accented = accented
@@ -16,6 +17,7 @@ private final class RewriteActionPill: NSView {
 
         wantsLayer = true
         layer?.cornerRadius = 6.0
+        layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.5
         applyAppearance()
 
@@ -35,10 +37,10 @@ private final class RewriteActionPill: NSView {
         addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
         ])
     }
 
@@ -47,17 +49,51 @@ private final class RewriteActionPill: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        applyAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        applyAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
     override func mouseDown(with event: NSEvent) {
         onClick()
     }
 
     private func applyAppearance() {
-        if accented {
-            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.90).cgColor
-            layer?.borderColor = NSColor.controlAccentColor.cgColor
-        } else {
-            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.065).cgColor
-            layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.10).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if accented {
+                let base = NSColor.controlAccentColor
+                let fill = isHovered ? (base.blended(withFraction: 0.12, of: .black) ?? base) : base
+                layer?.backgroundColor = fill.cgColor
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+            } else {
+                let bgAlpha: CGFloat = isHovered ? 0.12 : 0.065
+                let borderAlpha: CGFloat = isHovered ? 0.16 : 0.10
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(bgAlpha).cgColor
+                layer?.borderColor = NSColor.labelColor.withAlphaComponent(borderAlpha).cgColor
+            }
         }
     }
 }
@@ -69,11 +105,12 @@ private final class RewriteActionPill: NSView {
 public final class RewritePreviewPanel: NSPanel {
     public static let shared = RewritePreviewPanel()
 
-    private static let panelWidth: CGFloat = 500
-    private static let minBodyHeight: CGFloat = 38
+    private static let panelWidth: CGFloat = 504
+    private static let minBodyHeight: CGFloat = 40
     private static let maxBodyHeight: CGFloat = 240
-    private static let horizontalInset: CGFloat = 14
-    private static let verticalInset: CGFloat = 11
+    private static let horizontalInset: CGFloat = 16
+    private static let verticalInset: CGFloat = 12
+    private static let panelRadius: CGFloat = 16
 
     // MARK: - Coordinator Callbacks
 
@@ -91,7 +128,16 @@ public final class RewritePreviewPanel: NSPanel {
 
     // MARK: - Views
 
-    private let vibrancy = NSVisualEffectView()
+    private let backdrop = PanelBackdrop(
+        appearance: PanelAppearance(
+            material: .vibrancy,
+            panelRadius: 16,
+            paddingV: 12,
+            paddingH: 16,
+            continuousCorners: true
+        )
+    )
+    private var theme: CandidateThemePalette = .system
     private let statusDot = NSView()
     private let instructionPillHost = NSView()
     private let instructionLabel = NSTextField(labelWithString: "")
@@ -125,6 +171,27 @@ public final class RewritePreviewPanel: NSPanel {
 
     override public var canBecomeKey: Bool { false }
     override public var canBecomeMain: Bool { false }
+
+    public func applyTheme(id: String) {
+        theme = CandidateThemePalette.resolve(id)
+        backdrop.applyChromeColors(tint: theme.panelTint, border: theme.borderColor)
+    }
+
+    public func applyAppearance(_ config: ChimeConfigDTO) {
+        let material = CandidateMaterialKind(rawValue: config.candidate_material) ?? .vibrancy
+        theme = CandidateThemePalette.resolve(config.candidate_theme)
+        backdrop.update(
+            PanelAppearance(
+                material: material,
+                panelRadius: Self.panelRadius,
+                paddingV: Self.verticalInset,
+                paddingH: Self.horizontalInset,
+                continuousCorners: true
+            )
+        )
+        backdrop.applyChromeColors(tint: theme.panelTint, border: theme.borderColor)
+        hasShadow = !backdrop.shouldSuppressWindowShadow
+    }
 
     // MARK: - Public Presentation API
 
@@ -246,15 +313,6 @@ public final class RewritePreviewPanel: NSPanel {
     // MARK: - View Construction
 
     private func setupContentView() {
-        vibrancy.material = .popover
-        vibrancy.blendingMode = .behindWindow
-        vibrancy.state = .active
-        vibrancy.wantsLayer = true
-        vibrancy.layer?.cornerRadius = 14.0
-        vibrancy.layer?.masksToBounds = true
-        vibrancy.layer?.borderWidth = 0.5
-        vibrancy.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
-
         statusDot.wantsLayer = true
         statusDot.layer?.cornerRadius = 4
         statusDot.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
@@ -266,6 +324,7 @@ public final class RewritePreviewPanel: NSPanel {
 
         instructionPillHost.wantsLayer = true
         instructionPillHost.layer?.cornerRadius = 6
+        instructionPillHost.layer?.cornerCurve = .continuous
         instructionPillHost.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
         instructionPillHost.translatesAutoresizingMaskIntoConstraints = false
 
@@ -362,13 +421,8 @@ public final class RewritePreviewPanel: NSPanel {
         )
         rootStack.translatesAutoresizingMaskIntoConstraints = false
 
-        vibrancy.addSubview(rootStack)
         let innerWidthOffset = -Self.horizontalInset * 2
         NSLayoutConstraint.activate([
-            rootStack.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
-            rootStack.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
-            rootStack.topAnchor.constraint(equalTo: vibrancy.topAnchor),
-            rootStack.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
             headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor, constant: innerWidthOffset),
             topDivider.widthAnchor.constraint(equalTo: rootStack.widthAnchor, constant: innerWidthOffset),
             scrollView.widthAnchor.constraint(equalTo: rootStack.widthAnchor, constant: innerWidthOffset),
@@ -376,7 +430,10 @@ public final class RewritePreviewPanel: NSPanel {
             actionBar.widthAnchor.constraint(lessThanOrEqualTo: rootStack.widthAnchor, constant: innerWidthOffset)
         ])
 
-        contentView = vibrancy
+        backdrop.install(contentHost: rootStack)
+        backdrop.applyChromeColors(tint: theme.panelTint, border: theme.borderColor)
+        hasShadow = !backdrop.shouldSuppressWindowShadow
+        contentView = backdrop.container
     }
 
     private func configureDivider(_ view: NSView) {
@@ -434,9 +491,11 @@ public final class RewritePreviewPanel: NSPanel {
         let bodyH = measureBodyHeight(contentWidth: contentWidth)
         bodyHeightConstraint?.constant = bodyH
 
-        // Header (~24) + 2 dividers (~1) + bodyH + action bar (~26) + 4 gaps (32) + insets (22).
-        let totalHeight = 24 + 1 + bodyH + 26 + 32 + Self.verticalInset * 2
+        // Header (~24) + 2 dividers (~1) + bodyH + action bar (~28) + 4 gaps (32) + insets (24).
+        let totalHeight = 24 + 1 + bodyH + 28 + 32 + Self.verticalInset * 2
         let size = NSSize(width: Self.panelWidth, height: totalHeight)
+        let bleed = backdrop.bleedInset
+        hasShadow = !backdrop.shouldSuppressWindowShadow
 
         let caret = anchorCaret ?? NSRect(x: 480, y: 420, width: 1, height: 18)
         let screen = NSScreen.screens.first(where: { $0.frame.contains(caret.origin) }) ?? NSScreen.main
@@ -460,7 +519,15 @@ public final class RewritePreviewPanel: NSPanel {
             originY = max(visible.minY + margin, min(visible.maxY - size.height - margin, caret.minY - size.height - margin))
         }
 
-        setFrame(NSRect(origin: NSPoint(x: originX, y: originY), size: size), display: true)
+        setFrame(
+            NSRect(
+                x: originX - bleed,
+                y: originY - bleed,
+                width: size.width + bleed * 2,
+                height: size.height + bleed * 2
+            ),
+            display: true
+        )
         orderFrontRegardless()
     }
 }

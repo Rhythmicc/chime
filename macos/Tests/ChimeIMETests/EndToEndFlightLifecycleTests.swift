@@ -2690,7 +2690,12 @@ final class EndToEndFlightLifecycleTests: XCTestCase {
         )
         let compactRoot = try XCTUnwrap(CandidatePanel.shared.contentView)
         compactRoot.layoutSubtreeIfNeeded()
-        let compactLabels = collectTextFields(in: compactRoot).filter { $0.stringValue.contains(". ") }
+        let expectedCompactTexts = Set(["发版", "法办", "发", "法", "罚", "乏"])
+        let compactLabels = collectTextFields(in: compactRoot).filter { label in
+            let text = label.stringValue
+            guard let first = text.first, first.isNumber else { return false }
+            return expectedCompactTexts.contains { text.hasSuffix($0) }
+        }
         XCTAssertEqual(compactLabels.count, 6)
         for label in compactLabels {
             XCTAssertFalse(
