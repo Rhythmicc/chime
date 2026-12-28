@@ -222,6 +222,9 @@ pub struct PersonalCandidateAuthority {
     pub neg_rej_count: u32,
     /// Whether `surface` is indexed in the user's runtime custom-phrase trie for `reading`.
     pub is_custom_phrase: bool,
+    /// Whether `commit_count`/`decayed_weight` were resolved via a derived initialism (`lyd` ->
+    /// `liyida` -> `李易达`) rather than a direct commit under `reading`.
+    pub is_derived_abbrev: bool,
     /// Whether `surface` is an active (non-suppressed) consolidated personal entity.
     pub is_consolidated: bool,
 }

@@ -3486,3 +3486,173 @@ fn reg291_expanded_grid_prunes_long_sentence_viterbi_spam_and_promotes_winning_p
         "whole-phrase static poem `床前明月光` must remain preserved in overflow"
     );
 }
+
+#[test]
+fn test_personal_habit_initialism_recall_after_single_commit() {
+    let mut lex = Lexicon::new();
+    lex.insert_pinyin_word("李", "li", -2.2, false);
+    lex.insert_pinyin_word("易", "yi", -2.5, false);
+    lex.insert_pinyin_word("达", "da", -2.4, false);
+    lex.insert_pinyin_word("老一代", "lao yi dai", -4.6, false);
+    lex.insert_pinyin_word("为什么", "wei shen me", -2.3, false);
+    lex.insert_pinyin_word("王", "wang", -2.1, false);
+    lex.insert_pinyin_word("世", "shi", -2.6, false);
+    lex.insert_pinyin_word("明", "ming", -2.3, false);
+
+    let now = 1_750_000_000_u64;
+    let mut engine = ChimeEngine::new(ChimeConfig::default());
+    engine.lexicon = lex;
+    let sid = engine.create_session("com.apple.Notes");
+
+    // 1. User types `liyida` and composes OOV name `李易达` once via partial character picks.
+    for b in *b"liyida" {
+        let _ = engine.process_key(sid, key(b, 0), now);
+    }
+    let pick = |eng: &mut ChimeEngine, target: &str| {
+        let idx = eng.sessions[0]
+            .composing
+            .all_candidates
+            .iter()
+            .position(|c| c.text == target)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected `{target}` in {:?}",
+                    eng.sessions[0]
+                        .composing
+                        .all_candidates
+                        .iter()
+                        .map(|c| &c.text)
+                        .collect::<Vec<_>>()
+                )
+            });
+        eng.commit_candidate_global(0, idx, now, false)
+    };
+    let _ = pick(&mut engine, "李");
+    let _ = pick(&mut engine, "易");
+    let committed = pick(&mut engine, "达");
+    assert_eq!(committed.committed_text, "李易达");
+
+    // 2. Next time the user presses `lyd`, `李易达` must appear immediately at #1!
+    let mut resp = EngineResponse::default();
+    for b in *b"lyd" {
+        resp = engine.process_key(sid, key(b, 0), now + 10);
+    }
+    let texts: Vec<&str> = resp.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        texts.first().copied(),
+        Some("李易达"),
+        "typing `lyd` after 1 commit of `李易达` must promote it to #1, got {texts:?}"
+    );
+
+    // 3. Everyday Jianpin (`wsm -> 为什么`) stays #1 while learned `王世明` surfaces on Page 1.
+    engine.reset_session(sid);
+    engine
+        .user_store
+        .record_commit("wangshiming", "王世明", "com.apple.Notes", now + 20);
+    for b in *b"wsm" {
+        resp = engine.process_key(sid, key(b, 0), now + 30);
+    }
+    let wsm_texts: Vec<&str> = resp.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        wsm_texts.first().copied(),
+        Some("为什么"),
+        "everyday `为什么` must stay #1 on `wsm`, got {wsm_texts:?}"
+    );
+    assert!(
+        wsm_texts.iter().take(3).any(|&t| t == "王世明"),
+        "learned name `王世明` must surface on Page 1 of `wsm`, got {wsm_texts:?}"
+    );
+}
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn test_route_a_protects_derived_personal_initialism_without_hijacking_everyday_jianpin() {
+    use chime_neural::NeuralBeamCandidate;
+
+    let mut lex = Lexicon::new();
+    lex.insert_pinyin_word("老一代", "lao yi dai", -5.5, false);
+    lex.insert_pinyin_word("为什么", "wei shen me", -2.3, false);
+
+    let now = 1_750_000_000_u64;
+    let mut engine = ChimeEngine::new(ChimeConfig::default());
+    engine.lexicon = lex;
+    engine
+        .user_store
+        .record_commit("liyida", "李易达", "com.apple.Notes", now);
+    engine
+        .user_store
+        .record_commit("wangshiming", "王世明", "com.apple.Notes", now);
+
+    // 1. `lyd`: Route A omits `李易达` and proposes non-everyday `老一代`; `李易达` stays #1.
+    let stage1_lyd = vec![
+        Candidate {
+            text: "李易达".into(),
+            score: -3.9,
+            kind: MatchKind::Abbreviation,
+            consumed_bytes: 3,
+        },
+        Candidate {
+            text: "老一代".into(),
+            score: -6.8,
+            kind: MatchKind::Abbreviation,
+            consumed_bytes: 3,
+        },
+    ];
+    let ncands_lyd = vec![NeuralBeamCandidate {
+        text: "老一代".into(),
+        score: -7.2,
+        lm_log_prob: -5.8,
+        channel_cost: -1.4,
+        consumed_bytes: 3,
+        is_exact: false,
+    }];
+    let merged_lyd = engine.merge_route_a_candidates(
+        "com.apple.Notes",
+        "",
+        "lyd",
+        now + 60,
+        &stage1_lyd,
+        ncands_lyd,
+    );
+    assert_eq!(
+        merged_lyd[0].text,
+        "李易达",
+        "Route A must protect derived `lyd -> 李易达` at #1, got {:?}",
+        merged_lyd.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+
+    // 2. `wsm`: Route A proposes everyday `为什么`; `为什么` stays #1 and `王世明` stays #2.
+    let stage1_wsm = vec![
+        Candidate {
+            text: "为什么".into(),
+            score: -3.65,
+            kind: MatchKind::Abbreviation,
+            consumed_bytes: 3,
+        },
+        Candidate {
+            text: "王世明".into(),
+            score: -3.90,
+            kind: MatchKind::Abbreviation,
+            consumed_bytes: 3,
+        },
+    ];
+    let ncands_wsm = vec![NeuralBeamCandidate {
+        text: "为什么".into(),
+        score: -4.2,
+        lm_log_prob: -2.8,
+        channel_cost: -1.4,
+        consumed_bytes: 3,
+        is_exact: false,
+    }];
+    let merged_wsm = engine.merge_route_a_candidates(
+        "com.apple.Notes",
+        "",
+        "wsm",
+        now + 60,
+        &stage1_wsm,
+        ncands_wsm,
+    );
+    let wsm_texts: Vec<&str> = merged_wsm.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(wsm_texts[0], "为什么", "got {wsm_texts:?}");
+    assert_eq!(wsm_texts[1], "王世明", "got {wsm_texts:?}");
+}

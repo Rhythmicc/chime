@@ -196,6 +196,12 @@ pub trait HabitMemoryPort {
     /// Returns custom user-coined phrases indexed under exact `reading`.
     fn lookup_custom_phrases(&self, reading: &str) -> &[(String, f32)];
 
+    /// Returns user-learned phrases whose derived initialism (`简拼`) matches `skeleton`
+    /// (`(source_reading, surface, weight)`, sorted by descending weight).
+    fn lookup_custom_abbrevs(&self, _skeleton: &str) -> &[(String, String, f32)] {
+        &[]
+    }
+
     /// Returns personal authority signals for `(reading, surface)` at `now_secs`.
     fn candidate_authority(
         &self,
@@ -236,6 +242,11 @@ impl HabitMemoryPort for UserStore {
     #[inline]
     fn lookup_custom_phrases(&self, reading: &str) -> &[(String, f32)] {
         Self::lookup_custom_phrases(self, reading)
+    }
+
+    #[inline]
+    fn lookup_custom_abbrevs(&self, skeleton: &str) -> &[(String, String, f32)] {
+        Self::lookup_custom_abbrevs(self, skeleton)
     }
 
     #[inline]

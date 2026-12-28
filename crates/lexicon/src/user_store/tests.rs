@@ -723,3 +723,83 @@ fn three_cycle_negative_feedback_neutralizes_and_established_habits_never_get_su
         "consolidation v4 migration must un-suppress 30-commit `部署`"
     );
 }
+
+#[test]
+fn test_derived_initialism_index_lifecycle_and_sqlite_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("abbrev.db");
+    let now = 1_750_000_000_u64;
+
+    {
+        let mut store = UserStore::open_sqlite(&db).unwrap();
+        store.record_commit("liyida", "李易达", "com.apple.Notes", now);
+        store.record_commit("zhangxiaosan", "张小三", "com.apple.Notes", now + 1);
+        store.record_commit("changan", "长安", "com.apple.Notes", now + 2);
+        store.record_commit("li'yi'da", "李艺达", "com.apple.Notes", now + 3);
+
+        // Exact phonetic initialism derivation & retroflex head indexing.
+        let lyd = store.lookup_custom_abbrevs("lyd");
+        assert!(
+            lyd.iter().any(|(r, s, _)| r == "liyida" && s == "李易达"),
+            "expected `liyida -> 李易达` under `lyd`, got {lyd:?}"
+        );
+        assert!(
+            lyd.iter().any(|(r, s, _)| r == "li'yi'da" && s == "李艺达"),
+            "apostrophe-separated reading must also derive `lyd`, got {lyd:?}"
+        );
+        assert!(
+            store
+                .lookup_custom_abbrevs("zxs")
+                .iter()
+                .any(|(_, s, _)| s == "张小三")
+        );
+        assert!(
+            store
+                .lookup_custom_abbrevs("zhxs")
+                .iter()
+                .any(|(_, s, _)| s == "张小三")
+        );
+        // Character-reading disambiguation: `changan` + `长安` -> `chang'an` -> `cha` (not `cg`).
+        assert!(
+            store
+                .lookup_custom_abbrevs("cha")
+                .iter()
+                .any(|(_, s, _)| s == "长安")
+        );
+        assert!(
+            !store
+                .lookup_custom_abbrevs("cg")
+                .iter()
+                .any(|(_, s, _)| s == "长安")
+        );
+
+        // `candidate_authority` resolves source habit authority via derived initialism.
+        let auth = store.candidate_authority("lyd", "李易达", now + 60);
+        assert!(auth.is_derived_abbrev);
+        assert!(!auth.is_custom_phrase);
+        assert_eq!(auth.commit_count, 1);
+        assert!(auth.decayed_weight >= 0.95);
+
+        // Symmetric revert purges the derived initialism cleanly.
+        store.revert_commit_for_app("li'yi'da", "李艺达", "com.apple.Notes");
+        assert!(
+            !store
+                .lookup_custom_abbrevs("lyd")
+                .iter()
+                .any(|(_, s, _)| s == "李艺达")
+        );
+    }
+
+    // Reopening SQLite rebuilds `custom_abbrevs` from persisted `user_habits` with zero schema
+    // changes, and `clear_all` wipes it completely.
+    let mut reopened = UserStore::open_sqlite(&db).unwrap();
+    assert!(
+        reopened
+            .lookup_custom_abbrevs("lyd")
+            .iter()
+            .any(|(_, s, _)| s == "李易达")
+    );
+    reopened.clear_all();
+    assert!(reopened.lookup_custom_abbrevs("lyd").is_empty());
+    assert!(reopened.lookup_custom_abbrevs("zxs").is_empty());
+}

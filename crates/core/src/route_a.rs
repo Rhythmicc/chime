@@ -276,6 +276,11 @@ impl ChimeEngine {
                 chime_phonetics::fold_oov_apostrophes(&lower_raw, self.config.scheme)
         {
             folded
+        } else if self.config.scheme == ShuangpinScheme::Full
+            && lower_raw.contains('\'')
+            && !chime_phonetics::can_segment_strict_orthography(&lower_raw)
+        {
+            lower_raw.replace('\'', "")
         } else {
             lower_raw.clone()
         };
@@ -544,6 +549,12 @@ impl ChimeEngine {
         let best_neural_lp = self.lexicon.lookup_cjk_static_log_prob(&best_neural_text);
         let best_neural_in_dict = best_neural_lp.is_some();
         let best_is_common_word = best_neural_lp.is_some_and(|lp| lp >= -4.85);
+        let best_is_everyday_abbrev = best_neural_lp.is_some_and(|lp| lp >= -3.85);
+        let allow_derived_abbrev = self.config.scheme == ShuangpinScheme::Full
+            && (2..=6).contains(&lookup_raw.len())
+            && lookup_raw.bytes().all(|b| b.is_ascii_lowercase())
+            && !chime_phonetics::is_valid_syllable(&lookup_raw)
+            && !chime_phonetics::can_segment_strict_orthography(&lower_raw);
         let personal_protection = |text: &str, kind: MatchKind| -> (Option<f32>, f32, f32, bool) {
             if text.chars().count() < 2
                 || matches!(
@@ -608,6 +619,27 @@ impl ChimeEngine {
                     + 0.25 * (net_pref.min(6) as f32)
                     + weight_bonus * 0.20;
                 return (Some(floor), 0.0, 0.0, true);
+            }
+            if auth.is_derived_abbrev {
+                if allow_derived_abbrev && auth.commit_count >= 1 && auth.decayed_weight >= 0.65 {
+                    let is_rare_or_oov = text_lp.is_none_or(|lp| lp < -5.25);
+                    if is_rare_or_oov {
+                        if best_is_everyday_abbrev {
+                            let floor = best_neural_score - 0.10;
+                            return (Some(floor), 0.0, 0.0, true);
+                        }
+                        let floor = best_neural_score + 0.35 + weight_bonus * 0.15;
+                        return (Some(floor), 0.0, 0.0, true);
+                    }
+                    if auth.commit_count >= 3
+                        && auth.decayed_weight >= 1.2
+                        && !best_is_everyday_abbrev
+                    {
+                        let floor = best_neural_score + 0.15 + weight_bonus * 0.15;
+                        return (Some(floor), 0.0, 0.0, true);
+                    }
+                }
+                return (None, 0.0, 0.0, false);
             }
             // Newly coined OOV personal phrases (e.g. a personal name absent from `core.imedict`):
             // `BI-12L` naturally penalizes unseen character combinations, so 1 recent commit

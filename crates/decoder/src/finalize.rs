@@ -1,7 +1,7 @@
 //! Terminal beam candidate materialization, custom-phrase & completion injection, pronoun
 //! symmetry, personal reranker head & `NeuralReranker` rescoring, and homophone expansion.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use chime_lexicon::{HabitMemoryPort, Lexicon};
 use chime_phonetics::{ShuangpinScheme, SyllableId, expand_shuangpin_pair_with_fuzzy};
@@ -245,6 +245,80 @@ impl LatticeDecoder {
                     text: surf.clone(),
                     score: -2.0 + (1.0 + safe_weight).ln() + boost * 0.45,
                     kind: MatchKind::Exact,
+                    consumed_bytes: n,
+                });
+            }
+        }
+
+        // Include derived initialisms (`lyd` -> `李易达` after committing `liyida` once) for
+        // Full-Pinyin non-syllable abbreviation queries, never hijacking canonical Full Pinyin
+        // words (`mama`, `dada`) or valid single syllables (`la`, `da`).
+        let abbrev_lookup_key: Cow<'_, str> = if lower_all.contains('\'') {
+            Cow::Owned(lower_all.replace('\'', ""))
+        } else {
+            Cow::Borrowed(lower_all.as_str())
+        };
+        let custom_abbrevs: &[(String, String, f32)] = if ctx.scheme == ShuangpinScheme::Full
+            && !is_single_syllable_input
+            && (2..=6).contains(&abbrev_lookup_key.len())
+            && abbrev_lookup_key.bytes().all(|b| b.is_ascii_lowercase())
+            && !chime_phonetics::is_valid_syllable(&abbrev_lookup_key)
+            && !chime_phonetics::can_segment_strict_orthography(&lower_all)
+        {
+            user_store.lookup_custom_abbrevs(abbrev_lookup_key.as_ref())
+        } else {
+            &[]
+        };
+        let top_non_comp_before_abbrev: Option<(String, f32)> = full_candidates
+            .iter()
+            .filter(|c| c.kind != MatchKind::Completion)
+            .max_by(|a, b| a.score.total_cmp(&b.score))
+            .map(|c| (c.text.clone(), c.score));
+        let top_is_everyday_abbrev = top_non_comp_before_abbrev.as_ref().is_some_and(|(t, _)| {
+            lexicon
+                .lookup_cjk_static_log_prob(t)
+                .is_some_and(|lp| lp >= -3.85)
+        });
+        for (src_reading, surf, _) in custom_abbrevs.iter().take(4) {
+            let auth = user_store.candidate_authority(
+                abbrev_lookup_key.as_ref(),
+                surf,
+                ctx.now_epoch_secs,
+            );
+            if auth.decayed_weight < 0.05 || auth.neg_rej_count > auth.neg_pref_count {
+                continue;
+            }
+            let src_auth = user_store.candidate_authority(src_reading, surf, ctx.now_epoch_secs);
+            if src_auth.neg_rej_count > src_auth.neg_pref_count {
+                continue;
+            }
+            let safe_w = crate::finite_or_zero(auth.decayed_weight).max(0.0);
+            let ln_w = (1.0 + safe_w).ln();
+            let static_lp = lexicon.lookup_cjk_static_log_prob(surf);
+            let is_rare_or_oov = static_lp.is_none_or(|lp| lp < -5.25);
+            let mut abbrev_score = if is_rare_or_oov {
+                let base = top_non_comp_before_abbrev
+                    .as_ref()
+                    .map_or(-3.90, |(_, s)| (s + 0.35).max(-3.90));
+                base + (ln_w * 0.45).min(1.20)
+            } else {
+                static_lp.unwrap_or(-5.25) - 1.35 + (ln_w * 0.45).min(0.90)
+            };
+            if top_is_everyday_abbrev
+                && let Some((_, top_s)) = top_non_comp_before_abbrev.as_ref()
+                && abbrev_score >= *top_s
+            {
+                abbrev_score = *top_s - 0.15;
+            }
+            if let Some(existing) = full_candidates.iter_mut().find(|c| c.text == *surf) {
+                if abbrev_score > existing.score {
+                    existing.score = abbrev_score;
+                }
+            } else {
+                full_candidates.push(Candidate {
+                    text: surf.clone(),
+                    score: abbrev_score,
+                    kind: MatchKind::Abbreviation,
                     consumed_bytes: n,
                 });
             }
@@ -631,6 +705,7 @@ impl LatticeDecoder {
                 full_candidates.retain(|c| {
                     c.kind == MatchKind::Completion
                         || custom_phrases.iter().any(|(s, _)| s == &c.text)
+                        || custom_abbrevs.iter().any(|(_, s, _)| s == &c.text)
                         || !c
                             .text
                             .chars()
@@ -639,7 +714,7 @@ impl LatticeDecoder {
                 full_candidates.insert(0, first);
             }
 
-            let has_user_coined = !custom_phrases.is_empty();
+            let has_user_coined = !custom_phrases.is_empty() || !custom_abbrevs.is_empty();
             let top_score = full_candidates[0].score;
             let max_front = if is_oov_fragmented && !has_user_coined {
                 1
@@ -658,7 +733,8 @@ impl LatticeDecoder {
             }
             for cand in iter {
                 let delta = top_score - cand.score;
-                let is_custom = custom_phrases.iter().any(|(s, _)| s == &cand.text);
+                let is_custom = custom_phrases.iter().any(|(s, _)| s == &cand.text)
+                    || custom_abbrevs.iter().any(|(_, s, _)| s == &cand.text);
                 let is_pure_cjk = cand
                     .text
                     .chars()

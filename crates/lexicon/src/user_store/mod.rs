@@ -13,6 +13,7 @@ mod types;
 use std::collections::{HashMap, HashSet};
 
 use cedarwood::Cedar;
+use pinyin::ToPinyinMulti;
 use rusqlite::{Connection, params};
 use smallvec::SmallVec;
 
@@ -33,6 +34,9 @@ pub struct UserStore {
     habits: HashMap<PairKey, UserHabit>,
     /// Fast dynamic prefix Double-Array Trie (`cedarwood`) of custom user readings.
     custom_words: HashMap<String, Vec<(String, f32)>>,
+    /// Derived in-memory initialism (`简拼`) index over learned CJK habits (`skeleton ->
+    /// Vec<(source_reading, surface, weight)>`, e.g. `"lyd"`, `"zxs"`, `"zhxs"`).
+    custom_abbrevs: HashMap<String, Vec<(String, String, f32)>>,
     reading_trie: Cedar,
     /// Backspace negative feedback indexed by `normalized_reading` for O(1) lookup in
     /// [`Self::score_boost`]: `reading -> Vec<(rejected_surface, preferred_surface, count)>`.
@@ -101,6 +105,7 @@ impl UserStore {
         Self {
             habits: HashMap::new(),
             custom_words: HashMap::new(),
+            custom_abbrevs: HashMap::new(),
             reading_trie: Cedar::new(),
             negative_overrides: HashMap::new(),
             app_affinity: HashMap::new(),
@@ -257,6 +262,7 @@ impl UserStore {
             if let Some(list) = self.custom_words.get_mut(reading) {
                 list.retain(|(s, _)| s != surface);
             }
+            self.remove_custom_abbrev(reading, surface);
             if let Some(conn) = &self.conn
                 && let Ok(mut stmt) = conn
                     .prepare_cached("DELETE FROM user_habits WHERE reading = ?1 AND surface = ?2")
@@ -334,6 +340,7 @@ impl UserStore {
             if let Some(list) = self.custom_words.get_mut(reading) {
                 list.retain(|(s, _)| s != surface);
             }
+            self.remove_custom_abbrev(reading, surface);
             self.app_affinity.retain(|k, _| k.1 != surface);
             if let Some(bucket) = self.negative_overrides.get_mut(reading) {
                 bucket.retain(|(_, pref, _)| pref != surface);
@@ -555,6 +562,13 @@ impl UserStore {
         &[]
     }
 
+    /// Looks up user-learned CJK phrases whose derived initialism (`简拼`) matches `skeleton`,
+    /// returning `(source_reading, surface, weight)` sorted by descending weight.
+    #[must_use]
+    pub fn lookup_custom_abbrevs(&self, skeleton: &str) -> &[(String, String, f32)] {
+        self.custom_abbrevs.get(skeleton).map_or(&[], Vec::as_slice)
+    }
+
     /// Records an online user transition `(prev_surface -> next_surface)` into RAM and `SQLite`
     /// WAL so personal collocations boost future decoding AND trigger `Tab` ghost completions!
     pub fn record_bigram(&mut self, prev_surface: &str, next_surface: &str, now_secs: u64) {
@@ -645,6 +659,23 @@ impl UserStore {
             auth.commit_count = habit.commit_count;
             auth.decayed_weight =
                 Self::decay_weight(habit.weight, habit.last_used_epoch_secs, now_secs);
+        } else if let Some(list) = self.custom_abbrevs.get(reading) {
+            for (src_reading, surf, _) in list {
+                if surf != surface {
+                    continue;
+                }
+                if let Some(habit) = self
+                    .habits
+                    .get(&(src_reading.as_str(), surface) as &dyn PairKeyRef)
+                {
+                    let dw = Self::decay_weight(habit.weight, habit.last_used_epoch_secs, now_secs);
+                    if !auth.is_derived_abbrev || dw > auth.decayed_weight {
+                        auth.commit_count = habit.commit_count;
+                        auth.decayed_weight = dw;
+                        auth.is_derived_abbrev = true;
+                    }
+                }
+            }
         }
         if let Some(entries) = self.negative_overrides.get(reading) {
             for (rej, pref, count) in entries {
@@ -897,6 +928,7 @@ impl UserStore {
 
     pub(super) fn rebuild_custom_phrase_index(&mut self) {
         self.custom_words.clear();
+        self.custom_abbrevs.clear();
         self.reading_trie = Cedar::new();
         let entries: Vec<(String, String, f32)> = self
             .habits
@@ -938,6 +970,32 @@ impl UserStore {
             list.push((surface.to_string(), weight));
         }
         list.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        for skel in derive_cjk_initialism_keys(reading, surface) {
+            let bucket = self.custom_abbrevs.entry(skel).or_default();
+            if let Some(existing) = bucket
+                .iter_mut()
+                .find(|(r, s, _)| r == reading && s == surface)
+            {
+                existing.2 = weight;
+            } else {
+                bucket.push((reading.to_string(), surface.to_string(), weight));
+            }
+            bucket.sort_by(|a, b| b.2.total_cmp(&a.2));
+        }
+    }
+
+    fn remove_custom_abbrev(&mut self, reading: &str, surface: &str) {
+        for skel in derive_cjk_initialism_keys(reading, surface) {
+            let mut empty = false;
+            if let Some(bucket) = self.custom_abbrevs.get_mut(&skel) {
+                bucket.retain(|(r, s, _)| !(r == reading && s == surface));
+                empty = bucket.is_empty();
+            }
+            if empty {
+                self.custom_abbrevs.remove(&skel);
+            }
+        }
     }
 
     fn decay_weight(weight: f32, last_secs: u64, now_secs: u64) -> f32 {
@@ -948,4 +1006,147 @@ impl UserStore {
         let factor = (-0.0495 * elapsed_days).exp() as f32;
         weight * factor
     }
+}
+
+/// Derives Full-Pinyin initialism (`简拼`) keys for a pure-CJK `2..=6`-character habit (e.g.
+/// `("liyida", "李易达") -> ["lyd"]`, `("zhangxiaosan", "张小三") -> ["zxs", "zhxs"]`).
+///
+/// Uses character-reading-guided segmentation so ambiguous splits like `changan + 长安` resolve
+/// cleanly to `["chang", "an"]` rather than `["chan", "gan"]`.
+fn derive_cjk_initialism_keys(reading: &str, surface: &str) -> SmallVec<[String; 2]> {
+    let mut out = SmallVec::new();
+    let mut chars: SmallVec<[char; 6]> = SmallVec::new();
+    for ch in surface.chars() {
+        if !('\u{4E00}'..='\u{9FA5}').contains(&ch) || chars.len() >= 6 {
+            return out;
+        }
+        chars.push(ch);
+    }
+    let char_cnt = chars.len();
+    if char_cnt < 2 {
+        return out;
+    }
+    if reading.is_empty()
+        || !reading
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'\'')
+    {
+        return out;
+    }
+    let chunks: SmallVec<[&str; 6]> = reading.split('\'').filter(|s| !s.is_empty()).collect();
+    let stripped_len: usize = chunks.iter().map(|c| c.len()).sum();
+    if chunks.is_empty()
+        || chunks.len() > char_cnt
+        || stripped_len <= char_cnt
+        || stripped_len > char_cnt * 6
+    {
+        return out;
+    }
+
+    let mut cur_syls = SmallVec::new();
+    let mut best_score = None;
+    let mut best_syls = SmallVec::new();
+    segment_cjk_reading_dfs(
+        &chunks,
+        0,
+        0,
+        &chars,
+        0,
+        0,
+        &mut cur_syls,
+        &mut best_score,
+        &mut best_syls,
+    );
+
+    let min_score = u32::try_from(char_cnt).unwrap_or(2);
+    if best_syls.len() != char_cnt || best_score.unwrap_or(0) < min_score {
+        return out;
+    }
+
+    let mut compact = String::with_capacity(char_cnt);
+    let mut retro = String::with_capacity(char_cnt * 2);
+    for syl in &best_syls {
+        if let Some(first) = syl.chars().next() {
+            compact.push(first);
+        }
+        retro.push_str(chime_phonetics::extract_initial_head(syl));
+    }
+    if compact.len() == char_cnt && compact != reading {
+        out.push(compact.clone());
+    }
+    if !retro.is_empty() && retro != compact && retro != reading {
+        out.push(retro);
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segment_cjk_reading_dfs<'a>(
+    chunks: &[&'a str],
+    chunk_idx: usize,
+    byte_off: usize,
+    chars: &[char],
+    char_idx: usize,
+    cur_score: u32,
+    cur_syls: &mut SmallVec<[&'a str; 6]>,
+    best_score: &mut Option<u32>,
+    best_syls: &mut SmallVec<[&'a str; 6]>,
+) {
+    if char_idx == chars.len() {
+        if chunk_idx == chunks.len() && best_score.is_none_or(|b| cur_score > b) {
+            *best_score = Some(cur_score);
+            best_syls.clear();
+            best_syls.extend_from_slice(cur_syls);
+        }
+        return;
+    }
+    if chunk_idx >= chunks.len() || (chars.len() - char_idx) < (chunks.len() - chunk_idx) {
+        return;
+    }
+    let chunk = chunks[chunk_idx];
+    let rem = chunk.len() - byte_off;
+    for len in 1..=rem.min(6) {
+        let sub = &chunk[byte_off..byte_off + len];
+        if !(chime_phonetics::is_valid_syllable(sub) || matches!(sub, "lue" | "nue")) {
+            continue;
+        }
+        let match_score = syllable_char_match_score(chars[char_idx], sub);
+        let (next_chunk, next_off) = if byte_off + len == chunk.len() {
+            (chunk_idx + 1, 0)
+        } else {
+            (chunk_idx, byte_off + len)
+        };
+        cur_syls.push(sub);
+        segment_cjk_reading_dfs(
+            chunks,
+            next_chunk,
+            next_off,
+            chars,
+            char_idx + 1,
+            cur_score + match_score,
+            cur_syls,
+            best_score,
+            best_syls,
+        );
+        cur_syls.pop();
+    }
+}
+
+fn syllable_char_match_score(ch: char, sub: &str) -> u32 {
+    let Some(multi) = ch.to_pinyin_multi() else {
+        return 0;
+    };
+    let norm_sub = chime_phonetics::syllables::normalize_pinyin_syllable(sub);
+    let sub_head = norm_sub.as_bytes().first().copied();
+    let mut best = 0_u32;
+    for py in multi {
+        let norm_py = chime_phonetics::syllables::normalize_pinyin_syllable(py.plain());
+        if norm_py == norm_sub {
+            return 2;
+        }
+        if sub_head.is_some() && norm_py.as_bytes().first().copied() == sub_head {
+            best = best.max(1);
+        }
+    }
+    best
 }

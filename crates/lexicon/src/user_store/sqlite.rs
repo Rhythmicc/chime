@@ -390,6 +390,7 @@ impl UserStore {
     fn reset_in_memory_state(&mut self) {
         self.habits.clear();
         self.custom_words.clear();
+        self.custom_abbrevs.clear();
         self.reading_trie = Cedar::new();
         self.negative_overrides.clear();
         self.app_affinity.clear();
@@ -816,6 +817,7 @@ impl UserStore {
     pub fn clear_all_at(&mut self, clear_epoch_secs: u64) {
         self.habits.clear();
         self.custom_words.clear();
+        self.custom_abbrevs.clear();
         self.reading_trie = Cedar::new();
         self.negative_overrides.clear();
         self.app_affinity.clear();
