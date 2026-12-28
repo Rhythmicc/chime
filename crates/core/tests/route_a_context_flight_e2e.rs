@@ -2616,3 +2616,158 @@ fn e2e_2562_ux_ergonomics_full_route_a_and_voice_bridge_flight_smoke() {
     assert_eq!(c.committed_text, "我急用");
     assert!(eng.voice_bias_prompt(sid, NOW + 3).contains("history:"));
 }
+
+// =========================================================================
+// PR #165 1+3 Regression E2E: Route A Exact Lexicon Preservation & Habit
+// Authority Under Single Contextual Rejection (E2E-4099..E2E-4102)
+// =========================================================================
+
+fn bushu_homophone_engine(user_store: UserStore, worker: Option<AsyncRerankHandle>) -> ChimeEngine {
+    let mut lex = dense_lexicon();
+    for (surface, py, lp) in [
+        ("部署", "bu shu", -3.9885_f32),
+        ("部属", "bu shu", -4.8895_f32),
+        ("不输", "bu shu", -5.2000_f32),
+        ("步数", "bu shu", -6.0200_f32),
+        ("问题", "wen ti", -3.1000_f32),
+        ("文体", "wen ti", -5.5000_f32),
+        ("使用", "shi yong", -3.0500_f32),
+        ("试用", "shi yong", -5.3000_f32),
+        ("落寞", "luo mo", -5.6000_f32),
+        ("圆凯", "yuan kai", -7.2000_f32),
+    ] {
+        lex.insert_pinyin_word(surface, py, lp, false);
+    }
+    ChimeEngine::with_custom_assets(
+        ChimeConfig::default(),
+        lex,
+        user_store,
+        worker,
+        TuningConfig::default(),
+    )
+}
+
+#[test]
+fn e2e_4099_exact_repro_bushu_survives_route_a_after_single_contextual_pick() {
+    let mut store = UserStore::new();
+    for i in 0..30u64 {
+        store.record_commit("bushu", "部署", APP_GHOSTTY, NOW + i);
+    }
+    for i in 0..5u64 {
+        store.record_commit("bushu", "步数", APP_GHOSTTY, NOW + 40 + i);
+    }
+    store.record_negative_feedback("bushu", "部署", "步数");
+    let mut eng = bushu_homophone_engine(store, spawn_tiny_worker());
+
+    let sid = eng.create_session(APP_GHOSTTY);
+    let r = type_ascii(&mut eng, sid, "bushu", NOW + 100);
+    let settled = poll_until_settled(&mut eng, sid, r);
+    let texts: Vec<&str> = settled.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert!(
+        texts.contains(&"部署"),
+        "30-commit `部署` must never vanish after Route A settles: {texts:?}"
+    );
+    assert!(
+        texts.contains(&"部属"),
+        "exact dictionary homophone `部属` must remain reachable in candidate list: {texts:?}"
+    );
+    assert!(
+        texts.contains(&"步数"),
+        "preferred peer `步数` must also remain reachable: {texts:?}"
+    );
+}
+
+#[test]
+fn e2e_4100_sibling_common_homophones_wenti_shiyong_survive_single_rejection_in_route_a() {
+    let mut store = UserStore::new();
+    for i in 0..25u64 {
+        store.record_commit("wenti", "问题", APP_GHOSTTY, NOW + i);
+        store.record_commit("shiyong", "使用", APP_GHOSTTY, NOW + i);
+    }
+    store.record_negative_feedback("wenti", "问题", "文体");
+    store.record_negative_feedback("shiyong", "使用", "试用");
+    let mut eng = bushu_homophone_engine(store, spawn_tiny_worker());
+
+    let sid = eng.create_session(APP_GHOSTTY);
+    for (raw, primary, peer) in [("wenti", "问题", "文体"), ("shiyong", "使用", "试用")] {
+        let r = type_ascii(&mut eng, sid, raw, NOW + 200);
+        let settled = poll_until_settled(&mut eng, sid, r);
+        let texts: Vec<&str> = settled.candidates.iter().map(|c| c.text.as_str()).collect();
+        assert!(
+            texts.contains(&primary) && texts.contains(&peer),
+            "both `{primary}` and `{peer}` must remain reachable for `{raw}`: {texts:?}"
+        );
+        let _ = eng.process_key(sid, KEY_ESC, NOW + 201);
+    }
+}
+
+#[test]
+fn e2e_4101_boundary_oov_personal_entity_retains_full_hard_floor_authority_over_common_word() {
+    let mut store = UserStore::new();
+    store.record_commit("luomo", "落墨", APP_NOTES, NOW);
+    store.record_commit("luomo", "落墨", APP_NOTES, NOW + 1);
+    store.record_negative_feedback("luomo", "落寞", "落墨");
+    let mut eng = bushu_homophone_engine(store, spawn_tiny_worker());
+
+    let sid = eng.create_session(APP_NOTES);
+    let r = type_ascii(&mut eng, sid, "luomo", NOW + 10);
+    let settled = poll_until_settled(&mut eng, sid, r);
+    assert_eq!(
+        settled.candidates[0].text,
+        "落墨",
+        "OOV personal entity `落墨` must retain Top-1 hard-floor authority: {:?}",
+        settled
+            .candidates
+            .iter()
+            .take(6)
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn e2e_4102_cross_layer_nightly_evolution_plus_route_a_never_poisons_30_commit_habit() {
+    let mut store = UserStore::new();
+    for i in 0..30u64 {
+        store.record_commit("bushu", "部署", APP_GHOSTTY, NOW + i);
+    }
+    for i in 0..4u64 {
+        store.record_commit("bushu", "步数", APP_GHOSTTY, NOW + 40 + i);
+    }
+    store.record_negative_feedback("bushu", "部署", "步数");
+    let mut eng = bushu_homophone_engine(store, spawn_tiny_worker());
+
+    let _ = eng.consolidate_personal_entities(NOW + 100, true);
+    let _ = eng.run_nightly_evolution(&NightlyEvolutionOptions {
+        force: true,
+        dry_run: false,
+        enable_lora: false,
+        enable_resident_llm_review: false,
+        now_secs: NOW + 120,
+    });
+
+    assert!(
+        !eng.user_store().is_suppressed_entity("部署"),
+        "30-commit `部署` must never become suppressed after nightly evolution"
+    );
+    let bias = eng
+        .user_store()
+        .personal_reranker()
+        .reading_surface_bias
+        .get("bushu\t部署")
+        .copied()
+        .unwrap_or(0.0);
+    assert!(
+        bias >= -0.05,
+        "nightly reranker must not learn negative bias ({bias}) against 30-commit `部署`"
+    );
+
+    let sid = eng.create_session(APP_GHOSTTY);
+    let r = type_ascii(&mut eng, sid, "bushu", NOW + 200);
+    let settled = poll_until_settled(&mut eng, sid, r);
+    let texts: Vec<&str> = settled.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert!(
+        texts.iter().take(4).any(|&t| t == "部署"),
+        "30-commit `部署` must stay on Page 1 after nightly evolution + Route A: {texts:?}"
+    );
+}

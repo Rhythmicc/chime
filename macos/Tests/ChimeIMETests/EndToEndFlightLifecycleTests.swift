@@ -1,6 +1,8 @@
 import AppKit
+import Carbon
 import CChimeFFI
 import Foundation
+import InputMethodKit
 import QuartzCore
 import XCTest
 @testable import ChimeIME
@@ -2330,6 +2332,305 @@ final class EndToEndFlightLifecycleTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(style.panelRadius, style.cellRadius)
             let plan = ChimeSurroundingRange.compute(selection: NSRange(location: i + 1, length: 0), documentLength: 200)
             XCTAssertNotNil(plan?.leftRange)
+        }
+    }
+
+    // =========================================================================
+    // PR #164 1+3 Regression E2E: Browser Voice Freeze & IMK/AX Deadlock Cure
+    // (E2E-4107 / REG-275 .. E2E-4114 / REG-282, 8 tests)
+    // =========================================================================
+
+    private final class FlightBrowserClientStub: NSObject, IMKTextInput {
+        let bundleId: String
+        let shouldThrowOnCalls: Bool
+        var insertTextCalls = 0
+        var setMarkedTextCalls = 0
+        var selectedRangeCalls = 0
+        var markedRangeCalls = 0
+        var lengthCalls = 0
+        var attributedSubstringCalls = 0
+        var lineRectCalls = 0
+
+        init(bundleId: String, shouldThrowOnCalls: Bool = false) {
+            self.bundleId = bundleId
+            self.shouldThrowOnCalls = shouldThrowOnCalls
+        }
+
+        private func maybeThrow(_ api: String) {
+            if shouldThrowOnCalls {
+                NSException(name: .rangeException, reason: "simulated hostile browser \(api)", userInfo: nil).raise()
+            }
+        }
+
+        func insertText(_ string: Any?, replacementRange: NSRange) {
+            insertTextCalls += 1
+            maybeThrow("insertText")
+        }
+        func setMarkedText(_ string: Any?, selectionRange: NSRange, replacementRange: NSRange) {
+            setMarkedTextCalls += 1
+            maybeThrow("setMarkedText")
+        }
+        func selectedRange() -> NSRange {
+            selectedRangeCalls += 1
+            maybeThrow("selectedRange")
+            return NSRange(location: 12, length: 0)
+        }
+        func markedRange() -> NSRange {
+            markedRangeCalls += 1
+            maybeThrow("markedRange")
+            return NSRange(location: NSNotFound, length: 0)
+        }
+        func attributedSubstring(from range: NSRange) -> NSAttributedString? {
+            attributedSubstringCalls += 1
+            maybeThrow("attributedSubstring")
+            return NSAttributedString(string: "测试上下文")
+        }
+        func length() -> Int {
+            lengthCalls += 1
+            maybeThrow("length")
+            return 24
+        }
+        func characterIndex(
+            for point: NSPoint,
+            tracking mappingMode: IMKLocationToOffsetMappingMode,
+            inMarkedRange: UnsafeMutablePointer<ObjCBool>?
+        ) -> Int { 0 }
+        func attributes(
+            forCharacterIndex index: Int,
+            lineHeightRectangle lineRect: UnsafeMutablePointer<NSRect>?
+        ) -> [AnyHashable: Any]? {
+            lineRectCalls += 1
+            maybeThrow("attributesForCharacterIndex")
+            lineRect?.pointee = NSRect(x: 240, y: 240, width: 1, height: 18)
+            return [:]
+        }
+        func validAttributesForMarkedText() -> [Any]? { [] }
+        func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String?) {}
+        func selectMode(_ modeIdentifier: String?) {}
+        func supportsUnicode() -> Bool { true }
+        func bundleIdentifier() -> String? { bundleId }
+        func windowLevel() -> CGWindowLevel {
+            maybeThrow("windowLevel")
+            return 0
+        }
+        func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+        func uniqueClientIdentifierString() -> String? { "FlightStub-\(bundleId)" }
+        func string(from range: NSRange, actualRange: NSRangePointer?) -> String? { nil }
+        func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect { .zero }
+    }
+
+    // E2E-4107 / REG-275
+    @MainActor
+    func testBrowserVoiceReproChromeFlagsChangedAndDeactivateZeroReentrantIPC() throws {
+        let chromeClient = FlightBrowserClientStub(bundleId: "com.google.Chrome")
+        let controller = try XCTUnwrap(ChimeInputController(server: nil, delegate: nil, client: nil))
+        let key = ObjectIdentifier(controller)
+        ChimeEngineBridge.shared.activate(
+            controllerKey: key,
+            appBundleId: "com.google.Chrome",
+            client: chromeClient
+        )
+
+        // Rapid burst of 20 `.flagsChanged` modifier events (`Fn` and Right Option) inside Chrome.
+        for i in 0..<20 {
+            let isFn = (i % 2 == 0)
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .flagsChanged,
+                location: .zero,
+                modifierFlags: isFn ? .function : .option,
+                timestamp: TimeInterval(i) * 0.02,
+                windowNumber: 0,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: isFn ? 0x3F : 0x3D
+            ))
+            XCTAssertFalse(controller.handle(event, client: chromeClient))
+        }
+        XCTAssertEqual(chromeClient.selectedRangeCalls, 0)
+        XCTAssertEqual(chromeClient.markedRangeCalls, 0)
+        XCTAssertEqual(chromeClient.lengthCalls, 0)
+        XCTAssertEqual(chromeClient.setMarkedTextCalls, 0)
+        XCTAssertEqual(chromeClient.insertTextCalls, 0)
+
+        // `deactivateServer` path MUST NEVER mutate the deactivating Chrome client synchronously.
+        ChimeEngineBridge.shared.deactivate(controllerKey: key)
+        XCTAssertEqual(chromeClient.insertTextCalls, 0)
+        XCTAssertEqual(chromeClient.setMarkedTextCalls, 0)
+        XCTAssertEqual(chromeClient.selectedRangeCalls, 0)
+        XCTAssertFalse(ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(livePreviewEnabled: true, clientBundleId: "com.google.Chrome"))
+        XCTAssertFalse(ChimeBrowserClientPolicy.shouldReadAxFocusedElementValue(for: "com.google.Chrome"))
+    }
+
+    // E2E-4108 / REG-276
+    func testBrowserVoiceSiblingBrowsersMatrixHUDOnlyAndNoAXValue() {
+        let siblingBrowsers = [
+            "com.google.Chrome",
+            "com.google.Chrome.canary",
+            "com.google.Chrome.beta",
+            "org.chromium.Chromium",
+            "com.apple.Safari",
+            "com.apple.SafariTechnologyPreview",
+            "company.thebrowser.Browser",
+            "company.thebrowser.dia",
+            "com.microsoft.edgemac",
+            "com.microsoft.edgemac.Beta",
+            "com.brave.Browser",
+            "com.brave.Browser.nightly",
+            "org.mozilla.firefox",
+            "app.zen-browser.zen",
+            "com.vivaldi.Vivaldi",
+            "com.operasoftware.Opera",
+            "com.kagi.kagimacOS",
+            "ai.perplexity.comet",
+        ]
+        for bid in siblingBrowsers {
+            XCTAssertTrue(ChimeBrowserClientPolicy.isBrowserBundle(bid), "missing browser: \(bid)")
+            XCTAssertFalse(ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(livePreviewEnabled: true, clientBundleId: bid))
+            XCTAssertFalse(ChimeBrowserClientPolicy.shouldReadAxFocusedElementValue(for: bid))
+            XCTAssertEqual(ChimeBrowserClientPolicy.maxVoiceSelectionReadUtf16(for: bid), 1_000)
+        }
+    }
+
+    // E2E-4109 / REG-277
+    func testBrowserVoiceBoundaryCounterExamplesNativeAppsAndTerminalsRetainInlineAndAX() {
+        let nonBrowsers = [
+            "",
+            "   ",
+            "com.apple.Notes",
+            "com.apple.TextEdit",
+            "com.apple.Terminal",
+            "com.mitchellh.ghostty",
+            "com.googlecode.iterm2",
+            "com.tencent.xinWeChat",
+            "com.apple.dt.Xcode",
+        ]
+        for bid in nonBrowsers {
+            XCTAssertFalse(ChimeBrowserClientPolicy.isBrowserBundle(bid), "false positive browser: \(bid)")
+            XCTAssertTrue(ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(livePreviewEnabled: true, clientBundleId: bid))
+            XCTAssertFalse(ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(livePreviewEnabled: false, clientBundleId: bid))
+            XCTAssertTrue(ChimeBrowserClientPolicy.shouldReadAxFocusedElementValue(for: bid))
+            XCTAssertEqual(ChimeBrowserClientPolicy.maxVoiceSelectionReadUtf16(for: bid), 4_000)
+        }
+    }
+
+    // E2E-4110 / REG-278
+    @MainActor
+    func testBrowserVoiceConsolidatedCaretProbeSingleRoundTripAcrossValidAndHostileClients() {
+        let okClient = FlightBrowserClientStub(bundleId: "com.google.Chrome", shouldThrowOnCalls: false)
+        let probe = ChimeEngineBridge.queryValidatedCaretProbe(from: okClient)
+        XCTAssertEqual(okClient.lengthCalls, 1)
+        XCTAssertEqual(okClient.markedRangeCalls, 1)
+        XCTAssertEqual(okClient.selectedRangeCalls, 1)
+        XCTAssertEqual(probe.selection, NSRange(location: 12, length: 0))
+        XCTAssertEqual(probe.documentLength, 24)
+
+        // Hostile throwing browser client MUST be absorbed cleanly by `ChimeSafeIMK` with zero crash.
+        let hostile = FlightBrowserClientStub(bundleId: "com.google.Chrome", shouldThrowOnCalls: true)
+        let hostileProbe = ChimeEngineBridge.queryValidatedCaretProbe(from: hostile)
+        XCTAssertNil(hostileProbe.rect)
+        XCTAssertEqual(hostileProbe.selection.location, NSNotFound)
+        XCTAssertNil(hostileProbe.documentLength)
+        XCTAssertEqual(ChimeSafeIMK.safeWindowLevel(of: hostile), 0)
+        ChimeSafeIMK.safeInsertText("测试", replacementRange: NSRange(location: NSNotFound, length: 0), into: hostile)
+        ChimeSafeIMK.safeSetMarkedText("测试", selectionRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0), into: hostile)
+        XCTAssertGreaterThan(ChimeDiagnostics.shared.recentEventLines().count, 0)
+    }
+
+    // E2E-4111 / REG-279
+    @MainActor
+    func testBrowserVoiceTransientFocusBounceDeactivateThenReactivateLifecycle() throws {
+        weak var weakChromeClient: FlightBrowserClientStub?
+        let controller = try XCTUnwrap(ChimeInputController(server: nil, delegate: nil, client: nil))
+        let key = ObjectIdentifier(controller)
+
+        autoreleasepool {
+            let transientClient = FlightBrowserClientStub(bundleId: "com.google.Chrome")
+            weakChromeClient = transientClient
+            ChimeEngineBridge.shared.activate(
+                controllerKey: key,
+                appBundleId: "com.google.Chrome",
+                client: transientClient
+            )
+            XCTAssertTrue(ChimeEngineBridge.shared.isControllerActive(key))
+            ChimeVoiceController.shared.controllerActivated(
+                key,
+                clientObject: transientClient,
+                bundleId: "com.google.Chrome"
+            )
+            ChimeEngineBridge.shared.deactivate(controllerKey: key)
+            XCTAssertFalse(ChimeEngineBridge.shared.isControllerActive(key))
+            XCTAssertEqual(transientClient.insertTextCalls, 0)
+            XCTAssertEqual(transientClient.setMarkedTextCalls, 0)
+        }
+        // Weak client binding guarantees deactivated `IMKTextInput` proxies are never leaked.
+        XCTAssertNil(weakChromeClient)
+    }
+
+    // E2E-4112 / REG-280
+    @MainActor
+    func testBrowserVoiceSlowIMKDiagnosticsRecordsAndBoundsRingBuffer() {
+        for i in 0..<50 {
+            ChimeDiagnostics.shared.recordSlowIMKCall(
+                api: "insertText",
+                bundleId: "com.google.Chrome",
+                elapsedMs: 120 + i
+            )
+        }
+        let lines = ChimeDiagnostics.shared.recentEventLines()
+        XCTAssertLessThanOrEqual(lines.count, 20)
+        XCTAssertTrue(lines.contains { $0.contains("[com.google.Chrome] slow_imk:insertText (169ms)") })
+        let summary = ChimeDiagnostics.shared.buildDiagnosticSummary()
+        XCTAssertTrue(summary.contains("slow_imk:insertText"))
+    }
+
+    // E2E-4113 / REG-281
+    func testBrowserVoiceSurroundingRangeNeverProbesRightOrPastEOFForBrowsers() {
+        // Mid-document Chrome caret with rightLimit = 0 -> reads <= 120 left, nil right.
+        let mid = ChimeSurroundingRange.compute(
+            selection: NSRange(location: 500, length: 0),
+            documentLength: 1000,
+            leftLimit: 120,
+            rightLimit: 0
+        )
+        XCTAssertEqual(mid?.leftRange, NSRange(location: 380, length: 120))
+        XCTAssertNil(mid?.rightRange)
+
+        // Chrome reporting contradictory `length() == 0` with non-zero caret -> still safe left, nil right.
+        let stubLen = ChimeSurroundingRange.compute(
+            selection: NSRange(location: 40, length: 0),
+            documentLength: 0,
+            leftLimit: 120,
+            rightLimit: 0
+        )
+        XCTAssertEqual(stubLen?.leftRange, NSRange(location: 0, length: 40))
+        XCTAssertNil(stubLen?.rightRange)
+    }
+
+    // E2E-4114 / REG-282
+    func testBrowserVoicePolicyAndDiagnosticsThreadSafeAcross8ConcurrentThreads() {
+        let bundles = [
+            "com.google.Chrome",
+            "com.apple.Safari",
+            "company.thebrowser.Browser",
+            "com.apple.Notes",
+            "com.mitchellh.ghostty",
+            "org.mozilla.firefox",
+        ]
+        DispatchQueue.concurrentPerform(iterations: 80) { i in
+            let bid = bundles[i % bundles.count]
+            let isBrowser = ChimeBrowserClientPolicy.isBrowserBundle(bid)
+            XCTAssertEqual(
+                ChimeBrowserClientPolicy.shouldUseInlineVoicePreview(livePreviewEnabled: true, clientBundleId: bid),
+                !isBrowser
+            )
+            XCTAssertEqual(
+                ChimeBrowserClientPolicy.shouldReadAxFocusedElementValue(for: bid),
+                !isBrowser
+            )
+            ChimeDiagnostics.shared.recordSlowIMKCall(api: "selectedRange", bundleId: bid, elapsedMs: 110 + (i % 50))
+            _ = ChimeDiagnostics.shared.recentEventLines()
         }
     }
 }

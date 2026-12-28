@@ -1,5 +1,5 @@
 # Chime macOS / Cross-Layer Regression Matrix (`clade:VP-52`, `clade:VP-54`, `clade:VP-55`, `UMEM-01MA7VK4XNZJZ9AP5DZ6GJHEAV`)
-# Maps REG-001..REG-146 1:1 to Swift XCTest E2E and regression tests verified by `make swift-test` / `make e2e`.
+# Maps REG-001..REG-282 1:1 to Swift XCTest E2E and regression tests verified by `make swift-test` / `make e2e`.
 version: 1
 suite: ChimeIMETests
 entries:
@@ -1396,3 +1396,51 @@ entries:
     test: EndToEndFlightLifecycleTests/testConcurrencyCandidateAppearanceAndSurroundingRangeAcross8Threads
     area: concurrency-safety
     summary: CandidateAppearance and ChimeSurroundingRange remain thread-safe across 8 concurrent workers
+  - id: REG-275
+    e2e_id: E2E-4107
+    issue: "#164"
+    test: EndToEndFlightLifecycleTests/testBrowserVoiceReproChromeFlagsChangedAndDeactivateZeroReentrantIPC
+    area: browser-voice-imk-safety
+    summary: Chrome .flagsChanged burst and deactivateServer perform zero synchronous re-entrant client IPC or mutations
+  - id: REG-276
+    e2e_id: E2E-4108
+    issue: "#164"
+    test: EndToEndFlightLifecycleTests/testBrowserVoiceSiblingBrowsersMatrixHUDOnlyAndNoAXValue
+    area: browser-voice-imk-safety
+    summary: Chromium, Safari, Arc, Edge, Brave, Firefox, and sibling browsers enforce HUD-only preview and skip kAXValueAttribute
+  - id: REG-277
+    e2e_id: E2E-4109
+    issue: "#164"
+    test: EndToEndFlightLifecycleTests/testBrowserVoiceBoundaryCounterExamplesNativeAppsAndTerminalsRetainInlineAndAX
+    area: browser-voice-imk-safety
+    summary: Native macOS apps and terminals preserve inline voice preview, AX support, and 4000-char selection cap
+  - id: REG-278
+    e2e_id: E2E-4110
+    issue: "#164"
+    test: EndToEndFlightLifecycleTests/testBrowserVoiceConsolidatedCaretProbeSingleRoundTripAcrossValidAndHostileClients
+    area: browser-voice-imk-safety
+    summary: Consolidated caret probe queries each range once and ChimeSafeIMK absorbs hostile throwing browser clients
+  - id: REG-279
+    e2e_id: E2E-4111
+    issue: "#164"
+    test: EndToEndFlightLifecycleTests/testBrowserVoiceTransientFocusBounceDeactivateThenReactivateLifecycle
+    area: browser-voice-imk-safety
+    summary: Weak voice target bindings release deactivated browser IMK clients cleanly without mutating them
+  - id: REG-280
+    e2e_id: E2E-4112
+    issue: "#164"
+    test: EndToEndFlightLifecycleTests/testBrowserVoiceSlowIMKDiagnosticsRecordsAndBoundsRingBuffer
+    area: diagnostics-imk
+    summary: Slow IMK IPC diagnostics record sanitized latency entries and keep ring buffer strictly bounded
+  - id: REG-281
+    e2e_id: E2E-4113
+    issue: "#164"
+    test: EndToEndFlightLifecycleTests/testBrowserVoiceSurroundingRangeNeverProbesRightOrPastEOFForBrowsers
+    area: browser-voice-imk-safety
+    summary: Browser voice surrounding context range clamps left reads to 120 UTF-16 chars and never probes right of caret
+  - id: REG-282
+    e2e_id: E2E-4114
+    issue: "#164"
+    test: EndToEndFlightLifecycleTests/testBrowserVoicePolicyAndDiagnosticsThreadSafeAcross8ConcurrentThreads
+    area: concurrency-safety
+    summary: ChimeBrowserClientPolicy and ChimeDiagnostics remain thread-safe across 8 concurrent threads

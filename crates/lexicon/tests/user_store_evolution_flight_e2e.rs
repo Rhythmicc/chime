@@ -3046,3 +3046,175 @@ fn e2e_2818_multiple_sequential_open_close_cycles_preserve_wal_durability() {
     let final_s = UserStore::open_sqlite(&db).unwrap();
     assert_eq!(final_s.habit_count(), 30);
 }
+
+// =========================================================================
+// PR #165 1+3 Regression E2E: Multi-Hop Negative Feedback Cycle Neutralization,
+// Habit Suppression Guards & Silent Migration v4/v2 (E2E-4103..E2E-4106)
+// =========================================================================
+
+#[test]
+fn e2e_4103_exact_repro_three_cycle_and_four_cycle_neutralize_across_sqlite_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("cycles_e2e.db");
+    {
+        let mut s = UserStore::open_sqlite(&db).unwrap();
+        // 3-cycle: `部署 -> 步数 -> 部属 -> 部署`.
+        s.record_negative_feedback("bushu", "部署", "步数");
+        s.record_negative_feedback("bushu", "步数", "部属");
+        s.record_negative_feedback("bushu", "部属", "部署");
+
+        // 4-cycle: `甲词 -> 乙词 -> 丙词 -> 丁词 -> 甲词`.
+        s.record_negative_feedback("c4", "甲词", "乙词");
+        s.record_negative_feedback("c4", "乙词", "丙词");
+        s.record_negative_feedback("c4", "丙词", "丁词");
+        s.record_negative_feedback("c4", "丁词", "甲词");
+
+        // Acyclic 2-hop chain (`凯模 -> 楷模 -> 开模`) must stay intact.
+        s.record_negative_feedback("kaimo", "楷模", "开模");
+        s.record_negative_feedback("kaimo", "凯模", "楷模");
+    }
+
+    let reopened = UserStore::open_sqlite(&db).unwrap();
+    let entries = reopened.negative_feedback_entries();
+    assert!(
+        entries.iter().all(|(r, _, _, _)| r != "bushu"),
+        "3-cycle on `bushu` must stay neutralized across reopen: {entries:?}"
+    );
+    assert!(
+        entries.iter().all(|(r, _, _, _)| r != "c4"),
+        "4-cycle on `c4` must stay neutralized across reopen: {entries:?}"
+    );
+    let kaimo_cnt = entries.iter().filter(|(r, _, _, _)| r == "kaimo").count();
+    assert_eq!(kaimo_cnt, 2, "acyclic chain `kaimo` must remain intact");
+}
+
+#[test]
+fn e2e_4104_sibling_common_words_and_established_habits_never_suppressed_while_slips_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("suppression_siblings.db");
+    let mut lex = Lexicon::new();
+    lex.insert_pinyin_word("问题", "wen ti", -3.1, false);
+    lex.insert_pinyin_word("使用", "shi yong", -3.0, false);
+    lex.insert_pinyin_word("部署", "bu shu", -3.99, false);
+    lex.insert_pinyin_word("步数", "bu shu", -6.02, false);
+
+    let mut s = UserStore::open_sqlite(&db).unwrap();
+    for i in 0..30u64 {
+        s.record_commit("wenti", "问题", APP_TERM, NOW + i);
+        s.record_commit("shiyong", "使用", APP_TERM, NOW + i);
+        s.record_commit("bushu", "部署", APP_TERM, NOW + i);
+    }
+    s.record_negative_feedback("wenti", "问题", "文体");
+    s.record_negative_feedback("shiyong", "使用", "试用");
+    s.record_negative_feedback("bushu", "部署", "步数");
+
+    // Genuine ASR/typo slips must still be suppressed.
+    s.record_negative_feedback("shoujinti", "受精体", "瘦金体");
+    s.record_negative_feedback("chenxujun", "陈旭军", "程序君");
+    s.record_negative_feedback("chimeime", "BadIme", "ChimeIME");
+
+    let _ = s.consolidate_entities_with_lexicon(Some(&lex), NOW + 100, true);
+    assert!(!s.is_suppressed_entity("问题"));
+    assert!(!s.is_suppressed_entity("使用"));
+    assert!(!s.is_suppressed_entity("部署"));
+    assert!(s.is_suppressed_entity("受精体"));
+    assert!(s.is_suppressed_entity("陈旭军"));
+    assert!(s.is_suppressed_entity("BadIme"));
+}
+
+#[test]
+fn e2e_4105_boundary_overwhelming_rejections_still_suppress_low_habit_term_and_emit_reranker_pair()
+{
+    let mut s = UserStore::new();
+    s.record_commit("shoujinti", "受精体", APP_NOTES, NOW);
+    s.record_negative_feedback("shoujinti", "受精体", "瘦金体");
+    s.record_negative_feedback("shoujinti", "受精体", "瘦金体");
+
+    let pairs = s.build_reranker_training_pairs(100);
+    assert!(
+        pairs.iter().any(|p| p.reading == "shoujinti"
+            && p.rejected_surface == "受精体"
+            && p.chosen_surface == "瘦金体"),
+        "low-habit slip with 2 rejections must still emit a contrastive reranker pair"
+    );
+    let _ = s.consolidate_entities_at(NOW + 10, true);
+    assert!(s.is_suppressed_entity("受精体"));
+}
+
+#[test]
+fn e2e_4106_cross_layer_silent_v4_and_cycle_cleanup_v2_migration_idempotent_across_5_reopens() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("legacy_v3_idempotent.db");
+    {
+        let mut s = UserStore::open_sqlite(&db).unwrap();
+        for i in 0..30u64 {
+            s.record_commit("bushu", "部署", APP_TERM, NOW + i);
+            s.record_commit("wenti", "问题", APP_TERM, NOW + i);
+        }
+        let mut rr = chime_lexicon::PersonalRerankerWeights {
+            version: 1,
+            updated_secs: NOW + 50,
+            train_pairs: 200,
+            ..Default::default()
+        };
+        rr.reading_surface_bias.insert("bushu\t部署".into(), -0.54);
+        rr.reading_surface_bias.insert("bushu\t步数".into(), 0.61);
+        rr.reading_surface_bias
+            .insert("shoujinti\t受精体".into(), -0.45);
+        s.save_personal_reranker(rr, NOW + 50);
+    }
+    // Inject legacy v3 state: 3-cycle, falsely suppressed habits, and genuine slip.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "DELETE FROM sync_meta WHERE key IN ('cycle_cleanup_v2', 'consolidation_schema_ver');
+             INSERT OR REPLACE INTO negative_feedback VALUES ('bushu', '部署', '步数', 1);
+             INSERT OR REPLACE INTO negative_feedback VALUES ('bushu', '步数', '部属', 1);
+             INSERT OR REPLACE INTO negative_feedback VALUES ('bushu', '部属', '部署', 1);
+             INSERT OR REPLACE INTO negative_feedback VALUES ('shoujinti', '受精体', '瘦金体', 2);
+             INSERT OR REPLACE INTO consolidated_entities
+               (canonical, entity_kind, reading, confidence, evidence_count, session_count,
+                source_mask, last_seen_secs, updated_secs, suppressed)
+               VALUES ('部署', 'cjk', 'bushu', 0.0, 1, 1, 4, 1798315050, 1798315050, 1);
+             INSERT OR REPLACE INTO consolidated_entities
+               (canonical, entity_kind, reading, confidence, evidence_count, session_count,
+                source_mask, last_seen_secs, updated_secs, suppressed)
+               VALUES ('问题', 'cjk', 'wenti', 0.0, 1, 1, 4, 1798315050, 1798315050, 1);",
+        )
+        .unwrap();
+    }
+
+    for _ in 0..5 {
+        let reopened = UserStore::open_sqlite(&db).unwrap();
+        assert!(
+            reopened
+                .negative_feedback_entries()
+                .iter()
+                .all(|(r, _, _, _)| r != "bushu")
+        );
+        assert!(!reopened.is_suppressed_entity("部署"));
+        assert!(!reopened.is_suppressed_entity("问题"));
+        assert!(reopened.is_suppressed_entity("受精体"));
+        assert!(
+            !reopened
+                .personal_reranker()
+                .reading_surface_bias
+                .contains_key("bushu\t部署")
+        );
+        // Legitimate positive bias & low-habit negative bias must stay untouched!
+        assert!(
+            reopened
+                .personal_reranker()
+                .reading_surface_bias
+                .get("bushu\t步数")
+                .is_some_and(|&v| v > 0.5)
+        );
+        assert!(
+            reopened
+                .personal_reranker()
+                .reading_surface_bias
+                .get("shoujinti\t受精体")
+                .is_some_and(|&v| v < -0.3)
+        );
+    }
+}
