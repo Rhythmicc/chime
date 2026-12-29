@@ -904,20 +904,38 @@ impl LatticeDecoder {
                         0 | 1 => 0.0,
                         2 | 3 => {
                             let cohesion = ((entry.log_prob + 5.55) / 1.65).clamp(0.05, 1.0);
-                            let embedded_non_exact =
-                                if !(start == 0 && cur_end == n) && acc_kind != MatchKind::Exact {
-                                    if full_exact_seg { -1.35 } else { -0.45 }
-                                } else {
-                                    0.0
-                                };
+                            // Distinguish explicitly user-enabled `MatchKind::Fuzzy` (which already
+                            // paid `fuzzy_penalty` in `acc_cost`) from accidental motor slips
+                            // (`TypoCorrected`) so common fuzzy prefix words (`审计` inside
+                            // `shengjijieguoruhe`) stay competitive in Stage-1 partials while typo
+                            // guesses (`莴苣` inside `wojiyong`) remain strictly suppressed.
+                            let embedded_non_exact = if is_full_span_edge {
+                                0.0
+                            } else {
+                                match acc_kind {
+                                    MatchKind::Exact => 0.0,
+                                    MatchKind::Fuzzy => -0.20,
+                                    _ => {
+                                        if full_exact_seg {
+                                            -1.35
+                                        } else {
+                                            -0.45
+                                        }
+                                    }
+                                }
+                            };
                             ((seq.len() - 1) as f32) * 0.72 * cohesion + embedded_non_exact
                         }
                         len => {
                             let base = 2.05 + ((len - 4) as f32) * 1.08;
-                            if !(start == 0 && cur_end == n) && acc_kind != MatchKind::Exact {
-                                base - 1.65
-                            } else {
+                            if is_full_span_edge {
                                 base
+                            } else {
+                                match acc_kind {
+                                    MatchKind::Exact => base,
+                                    MatchKind::Fuzzy => base - 0.35,
+                                    _ => base - 1.65,
+                                }
                             }
                         }
                     };

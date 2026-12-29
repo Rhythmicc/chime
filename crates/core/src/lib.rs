@@ -425,18 +425,27 @@ impl ChimeEngine {
                 }
             }
         }
-        // 2. Persistent SQLite personal entities (`user_store`).
+        // 2. Persistent SQLite personal entities (`user_store`): calibrate CJK boosts against
+        //    static dictionary frequency so OOV names/jargon (`陈晓岚`, `落墨`, `瘦金体`) keep full
+        //    protection while everyday common words (`升级`, `试试`, `同意`) never override
+        //    `BI-12L` contextual disambiguation or enabled fuzzy Pinyin inside longer sentences.
         if raw_clean.len() >= 4 {
-            for item in self
-                .user_store
-                .matching_personal_entities(&raw_clean, now_epoch_secs, 32)
+            for (py, surf, raw_boost) in
+                self.user_store
+                    .matching_personal_entities(&raw_clean, now_epoch_secs, 32)
             {
-                if !out.iter().any(|(_, s, _)| s == &item.1) {
-                    out.push(item);
+                if let Some(boost) = chime_lexicon::calibrate_cjk_dynamic_entity_boost(
+                    &self.lexicon,
+                    &surf,
+                    raw_boost,
+                ) && !out.iter().any(|(_, s, _)| s == &surf)
+                {
+                    out.push((py, surf, boost));
                 }
             }
         }
-        // 3. Recent cross-window committed entities (30-min TTL).
+        // 3. Recent cross-window committed entities (30-min TTL): same OOV/rare-term calibration
+        //    for CJK phrases while keeping recent ASCII/tech terms (`Clade`, `Rustack`) intact.
         let overrides: HashMap<&str, &str> = HashMap::new();
         for ent in self.entity_bus.active_recent_entities() {
             if out.iter().any(|(_, s, _)| s == &ent) {
@@ -452,11 +461,16 @@ impl ChimeEngine {
                     out.push((compact, ent, ent_cfg.ascii_entity_boost));
                 }
             } else if raw_clean.len() >= 4
+                && let Some(boost) = chime_lexicon::calibrate_cjk_dynamic_entity_boost(
+                    &self.lexicon,
+                    &ent,
+                    ent_cfg.cjk_entity_boost,
+                )
                 && let Some(py_spaced) = chime_lexicon::annotate_chinese_word(&ent, &overrides)
             {
                 let compact: String = py_spaced.chars().filter(|c| !c.is_whitespace()).collect();
                 if compact.len() >= 4 && raw_clean.contains(&compact) {
-                    out.push((compact, ent, ent_cfg.cjk_entity_boost));
+                    out.push((compact, ent, boost));
                 }
             }
         }

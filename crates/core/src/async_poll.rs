@@ -197,7 +197,7 @@ impl ChimeEngine {
     }
 
     #[cfg(feature = "neural-mlx")]
-    fn apply_route_a_result(
+    pub(crate) fn apply_route_a_result(
         &mut self,
         ra: RouteAResult,
         target_sid: SessionId,
@@ -238,8 +238,7 @@ impl ChimeEngine {
         }
 
         let app_bundle_id = self.sessions[pos].app_bundle_id.clone();
-        let mut effective_left = self.sessions[pos].context.left().to_string();
-        effective_left.push_str(&self.sessions[pos].composing.partial_prefix);
+        let effective_left = self.effective_left_context(pos);
         let raw_clone = self.sessions[pos].composing.keys.as_str().to_string();
         let mut displayed = self.sessions[pos].composing.all_candidates.clone();
         emoji::strip_emoji_candidates(&mut displayed);

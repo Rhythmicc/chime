@@ -1444,3 +1444,48 @@ entries:
     test: EndToEndFlightLifecycleTests/testBrowserVoicePolicyAndDiagnosticsThreadSafeAcross8ConcurrentThreads
     area: concurrency-safety
     summary: ChimeBrowserClientPolicy and ChimeDiagnostics remain thread-safe across 8 concurrent threads
+  - id: REG-283
+    e2e_id: E2E-4115
+    test: chime_core::tests::reg283_fuzzy_shengji_preserves_shenji_on_page1_and_shenji_pref_beats_fuzzy_upgrade
+    area: fuzzy-pinyin-route-a
+    summary: Fuzzy en_eng match shengji->审计 retains MatchKind::Fuzzy on Page 1 without pruning, and exact shenji preference beats fuzzy 升级
+  - id: REG-284
+    e2e_id: E2E-4116
+    test: chime_core::tests::reg284_grounded_short_words_beat_ungrounded_split_nonwords_with_context
+    area: contextual-lexicon-grounding
+    summary: Grounded 2-3 char dictionary words (致谢, 苛刻) beat ungrounded split-token non-words (值写, 磕磕) when left context is active
+  - id: REG-285
+    e2e_id: E2E-4117
+    test: chime_core::tests::reg285_contextual_habit_yields_to_strong_context_but_keeps_standalone_and_oov_authority
+    area: contextual-personal-rerank
+    summary: Frequent in-dictionary habits yield to strong contextual neural winners (实时 > 试试) while keeping Page-1 visibility, standalone habit floor, and OOV authority
+  - id: REG-286
+    e2e_id: E2E-4118
+    test: chime_core::tests::reg286_apply_route_a_result_preserves_rolling_context_when_ax_context_is_empty
+    area: async-context-sync
+    summary: Asynchronous apply_route_a_result uses effective_left_context so rolling per-app context is preserved when AX left context is empty (Ghostty/terminals)
+  - id: REG-287
+    e2e_id: E2E-4119
+    test: chime_core::tests::reg287_universal_polyphone_grounding_vetoes_false_word_readings_in_route_a_merge
+    area: polyphone-grounding
+    summary: Universal word-level polyphone law vetoes contradictory dictionary word readings (shengji->乘机, huiji->会计) and unlicensed secondary stitches (moji->没记) while allowing attested compounds (qiansheng->千乘) and single chars
+  - id: REG-288
+    e2e_id: E2E-4120
+    test: chime_neural::tests::reg288_format_lm_left_context_preserves_turn_boundaries_without_smashing_lines
+    area: turn-boundary-context
+    summary: format_lm_left_context preserves Enter turn boundaries as Chinese period terminators instead of stripping trailing newlines into mid-clause smashes
+  - id: REG-289
+    e2e_id: E2E-4121
+    test: chime_core::tests::reg289_raw_canonical_pinyin_never_enters_candidates_even_if_historically_in_user_habits
+    area: candidate-hygiene
+    summary: Raw lowercase canonical non-English Pinyin (shengji) never enters Stage-1/Route-A candidates or user_habits since Return commits raw preedit directly
+  - id: REG-290
+    e2e_id: E2E-4122
+    test: chime_core::tests::reg290_long_sentence_fuzzy_and_calibrated_dynamic_entities_preserve_shenji
+    area: fuzzy-long-sentence-and-entity-calibration
+    summary: Calibrate Route-A CJK DynamicEntity boosts against lexicon frequency so everyday words (升级) never hijack longer fuzzy/contextual sentences (审计结果如何), extend is_lexically_grounded_cjk to 5+ chars, and separate Fuzzy from TypoCorrected in Stage-1 embedded prefix scoring
+  - id: REG-291
+    e2e_id: E2E-4123
+    test: chime_core::tests::reg291_expanded_grid_prunes_long_sentence_viterbi_spam_and_promotes_winning_prefix_and_fuzzy_chars
+    area: expanded-grid-hygiene-and-layout
+    summary: Prune Stage-1 Viterbi long-sentence spam from 5x5 overflow while preserving tight neural runner-ups and static idioms, promote #1 Route-A leading prefix word to Slot #2, interleave high-freq fuzzy single chars ahead of rare exact chars, and enforce single-line balanced 5x5 Swift grid layout without clipping

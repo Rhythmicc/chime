@@ -1344,7 +1344,8 @@ fn decode_constrained_beam_single(
     let healed_matches: Vec<(u32, String, usize, f32, bool)> = if prefix_resume.is_none()
         && !is_pinyin_conditioned
         && prefix_ids.len() >= 2
-        && let Some(prev_ch) = left_context.trim_end().chars().last()
+        && !left_context.ends_with(char::is_whitespace)
+        && let Some(prev_ch) = left_context.chars().last()
         && ('\u{4E00}'..='\u{9FA5}').contains(&prev_ch)
         && let Some(&last_tid) = prefix_ids.last()
         && pinyin_index.token_str(last_tid).chars().count() == 1

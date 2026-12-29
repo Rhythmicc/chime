@@ -512,6 +512,7 @@ pub fn is_bound_archaic_polyphone_reading(ch: char, syllable: &str) -> bool {
             | ('脉', "mo")
             | ('差', "ci")
             | ('谷', "yu")
+            | ('乘', "sheng")
     )
 }
 

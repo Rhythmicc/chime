@@ -552,166 +552,170 @@ pub fn run_personal_replay(
             .collect();
         let stage1_rank = stage1_full.iter().position(|c| c.text == expected);
 
-        let (eval_pool, in_lattice, route_a_rank, tier2_escalated, tier2_rank) =
-            if let Some(slm) = route_a_slm.as_mut() {
-                let in_lat = if attribution_out.is_some() {
-                    slm.is_target_in_lattice(keys, expected, ShuangpinScheme::Full, fuzzy_cfg)
-                } else {
-                    true
-                };
-                let is_single_syl_ctx = !left_ctx.trim().is_empty()
-                    && !keys.contains('\'')
-                    && chime_phonetics::is_valid_syllable(keys);
-                let mode = if is_single_syl_ctx {
-                    chime_neural::ScoringMode::OpenContextual
-                } else {
-                    chime_neural::ScoringMode::ClosedSentence
-                };
-                let mut extra_items: Vec<(String, f32, bool)> = Vec::new();
-                if keys.len() >= 2 && !is_single_syl_ctx {
-                    for lc in &stage1 {
-                        if lc.consumed_bytes == keys.len()
-                            && matches!(
-                                lc.kind,
-                                MatchKind::Exact | MatchKind::Fuzzy | MatchKind::TypoCorrected
-                            )
-                            && !extra_items.iter().any(|(t, _, _)| t == &lc.text)
-                        {
-                            let (chan_cost, is_exact) = match lc.kind {
-                                MatchKind::Exact => (0.0, true),
-                                MatchKind::Fuzzy => (
-                                    -(fuzzy_cfg.fuzzy_penalty + tuning.channel.fuzzy_extra_cost),
-                                    false,
-                                ),
-                                _ => (tuning.beam.swap_channel_cost, false),
-                            };
-                            extra_items.push((lc.text.clone(), chan_cost, is_exact));
-                            if extra_items.len() >= 8 {
-                                break;
-                            }
-                        }
-                    }
-                }
-                let is_dev_app = UserStore::is_developer_app(app);
-                let mut dyn_raw = base_lex.matching_route_a_domain_hints(keys, is_dev_app, 10);
-                if keys.len() >= 4 {
-                    for item in user_store.matching_personal_entities(keys, *ts, 32) {
-                        if !dyn_raw.iter().any(|(_, s, _)| s == &item.1) {
-                            dyn_raw.push(item);
-                        }
-                    }
-                }
-                let dyn_ents = slm.prepare_dynamic_entities(&dyn_raw);
-                let mut ncands = slm.decode_constrained_with_proposals_and_entities_tier1_only(
-                    left_ctx,
-                    app,
-                    keys,
-                    ShuangpinScheme::Full,
-                    fuzzy_cfg,
-                    true,
-                    mode,
-                    beam_width,
-                    &extra_items,
-                    &dyn_ents,
-                );
-                let ra_rank = ncands.iter().position(|c| c.text == expected);
-                let t2_esc =
-                    slm.rerank_with_tier2(left_ctx, keys, ShuangpinScheme::Full, mode, &mut ncands);
-                let t2_rank = if t2_esc {
-                    ncands.iter().position(|c| c.text == expected)
-                } else {
-                    None
-                };
-
-                // Apply online UserStore habit + learned log-linear fusion matching
-                // ChimeEngine::merge_route_a_candidates
-                let merge_cfg = tuning.merge;
-                let fusion_cfg = tuning.fusion;
-                let has_left = !left_ctx.trim().is_empty();
-                let prev_t2: String = left_ctx
-                    .trim_end()
-                    .chars()
-                    .rev()
-                    .take(2)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                let prev_t1: String = left_ctx
-                    .trim_end()
-                    .chars()
-                    .last()
-                    .map_or_default(|c| c.to_string());
-                let stage1_top_score = stage1_full.first().map_or(0.0_f32, |c| c.score);
-                let stage1_score_map: HashMap<&str, f32> = stage1_full
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.text.as_str(),
-                            (c.score - stage1_top_score).clamp(-12.0, 0.0),
-                        )
-                    })
-                    .collect();
-                let mut scored: Vec<(String, f32)> = ncands
-                    .into_iter()
-                    .map(|nc| {
-                        let s = if fusion_cfg.enabled {
-                            let is_ncs = !has_left && nc.text.chars().count() <= 2;
-                            let lex_rel = stage1_score_map
-                                .get(nc.text.as_str())
-                                .copied()
-                                .unwrap_or(-6.0);
-                            let habit = if nc.is_exact {
-                                user_store.score_boost(keys, &nc.text, app, *ts)
-                            } else {
-                                0.0
-                            };
-                            let bigram = if prev_t2.is_empty() {
-                                0.0
-                            } else {
-                                user_store
-                                    .bigram_boost(&prev_t2, &nc.text)
-                                    .max(user_store.bigram_boost(&prev_t1, &nc.text))
-                            };
-                            let closure_delta = nc.score - (nc.lm_log_prob + nc.channel_cost);
-                            fusion_cfg.score(
-                                nc.lm_log_prob + closure_delta,
-                                nc.channel_cost,
-                                lex_rel,
-                                is_ncs,
-                                habit,
-                                bigram,
-                                nc.is_exact,
-                            )
-                        } else {
-                            let habit_bonus = if nc.is_exact && nc.text.chars().count() >= 2 {
-                                (user_store.score_boost(keys, &nc.text, app, *ts)
-                                    * merge_cfg.habit_scale)
-                                    .clamp(merge_cfg.habit_min_clamp, merge_cfg.habit_max_clamp)
-                            } else {
-                                0.0
-                            };
-                            nc.score + habit_bonus
-                        };
-                        (nc.text, s)
-                    })
-                    .collect();
-                scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-                let mut pool: Vec<String> = scored.into_iter().map(|(t, _)| t).collect();
-                for s1 in &stage1_full {
-                    if !pool.iter().any(|t| t == &s1.text) {
-                        pool.push(s1.text.clone());
-                    }
-                }
-                (pool, in_lat, ra_rank, t2_esc, t2_rank)
+        let (eval_pool, in_lattice, route_a_rank, tier2_escalated, tier2_rank) = if let Some(slm) =
+            route_a_slm.as_mut()
+        {
+            let in_lat = if attribution_out.is_some() {
+                slm.is_target_in_lattice(keys, expected, ShuangpinScheme::Full, fuzzy_cfg)
             } else {
-                let pool: Vec<String> = if stage1_full.is_empty() {
-                    stage1.iter().map(|c| c.text.clone()).collect()
-                } else {
-                    stage1_full.iter().map(|c| c.text.clone()).collect()
-                };
-                (pool, stage1_rank.is_some(), None, false, None)
+                true
             };
+            let is_single_syl_ctx = !left_ctx.trim().is_empty()
+                && !keys.contains('\'')
+                && chime_phonetics::is_valid_syllable(keys);
+            let mode = if is_single_syl_ctx {
+                chime_neural::ScoringMode::OpenContextual
+            } else {
+                chime_neural::ScoringMode::ClosedSentence
+            };
+            let mut extra_items: Vec<(String, f32, bool)> = Vec::new();
+            if keys.len() >= 2 && !is_single_syl_ctx {
+                for lc in &stage1 {
+                    if lc.consumed_bytes == keys.len()
+                        && matches!(
+                            lc.kind,
+                            MatchKind::Exact | MatchKind::Fuzzy | MatchKind::TypoCorrected
+                        )
+                        && !extra_items.iter().any(|(t, _, _)| t == &lc.text)
+                    {
+                        let (chan_cost, is_exact) = match lc.kind {
+                            MatchKind::Exact => (0.0, true),
+                            MatchKind::Fuzzy => (
+                                -(fuzzy_cfg.fuzzy_penalty + tuning.channel.fuzzy_extra_cost),
+                                false,
+                            ),
+                            _ => (tuning.beam.swap_channel_cost, false),
+                        };
+                        extra_items.push((lc.text.clone(), chan_cost, is_exact));
+                        if extra_items.len() >= 8 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let is_dev_app = UserStore::is_developer_app(app);
+            let mut dyn_raw = base_lex.matching_route_a_domain_hints(keys, is_dev_app, 10);
+            if keys.len() >= 4 {
+                for (py, surf, raw_boost) in user_store.matching_personal_entities(keys, *ts, 32) {
+                    if let Some(boost) = chime_lexicon::calibrate_cjk_dynamic_entity_boost(
+                        base_lex, &surf, raw_boost,
+                    ) && !dyn_raw.iter().any(|(_, s, _)| s == &surf)
+                    {
+                        dyn_raw.push((py, surf, boost));
+                    }
+                }
+            }
+            let dyn_ents = slm.prepare_dynamic_entities(&dyn_raw);
+            let mut ncands = slm.decode_constrained_with_proposals_and_entities_tier1_only(
+                left_ctx,
+                app,
+                keys,
+                ShuangpinScheme::Full,
+                fuzzy_cfg,
+                true,
+                mode,
+                beam_width,
+                &extra_items,
+                &dyn_ents,
+            );
+            let ra_rank = ncands.iter().position(|c| c.text == expected);
+            let t2_esc =
+                slm.rerank_with_tier2(left_ctx, keys, ShuangpinScheme::Full, mode, &mut ncands);
+            let t2_rank = if t2_esc {
+                ncands.iter().position(|c| c.text == expected)
+            } else {
+                None
+            };
+
+            // Apply online UserStore habit + learned log-linear fusion matching
+            // ChimeEngine::merge_route_a_candidates
+            let merge_cfg = tuning.merge;
+            let fusion_cfg = tuning.fusion;
+            let has_left = !left_ctx.trim().is_empty();
+            let prev_t2: String = left_ctx
+                .trim_end()
+                .chars()
+                .rev()
+                .take(2)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let prev_t1: String = left_ctx
+                .trim_end()
+                .chars()
+                .last()
+                .map_or_default(|c| c.to_string());
+            let stage1_top_score = stage1_full.first().map_or(0.0_f32, |c| c.score);
+            let stage1_score_map: HashMap<&str, f32> = stage1_full
+                .iter()
+                .map(|c| {
+                    (
+                        c.text.as_str(),
+                        (c.score - stage1_top_score).clamp(-12.0, 0.0),
+                    )
+                })
+                .collect();
+            let mut scored: Vec<(String, f32)> = ncands
+                .into_iter()
+                .map(|nc| {
+                    let s = if fusion_cfg.enabled {
+                        let is_ncs = !has_left && nc.text.chars().count() <= 2;
+                        let lex_rel = stage1_score_map
+                            .get(nc.text.as_str())
+                            .copied()
+                            .unwrap_or(-6.0);
+                        let habit = if nc.is_exact {
+                            user_store.score_boost(keys, &nc.text, app, *ts)
+                        } else {
+                            0.0
+                        };
+                        let bigram = if prev_t2.is_empty() {
+                            0.0
+                        } else {
+                            user_store
+                                .bigram_boost(&prev_t2, &nc.text)
+                                .max(user_store.bigram_boost(&prev_t1, &nc.text))
+                        };
+                        let closure_delta = nc.score - (nc.lm_log_prob + nc.channel_cost);
+                        fusion_cfg.score(
+                            nc.lm_log_prob + closure_delta,
+                            nc.channel_cost,
+                            lex_rel,
+                            is_ncs,
+                            habit,
+                            bigram,
+                            nc.is_exact,
+                        )
+                    } else {
+                        let habit_bonus = if nc.is_exact && nc.text.chars().count() >= 2 {
+                            (user_store.score_boost(keys, &nc.text, app, *ts)
+                                * merge_cfg.habit_scale)
+                                .clamp(merge_cfg.habit_min_clamp, merge_cfg.habit_max_clamp)
+                        } else {
+                            0.0
+                        };
+                        nc.score + habit_bonus
+                    };
+                    (nc.text, s)
+                })
+                .collect();
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let mut pool: Vec<String> = scored.into_iter().map(|(t, _)| t).collect();
+            for s1 in &stage1_full {
+                if !pool.iter().any(|t| t == &s1.text) {
+                    pool.push(s1.text.clone());
+                }
+            }
+            (pool, in_lat, ra_rank, t2_esc, t2_rank)
+        } else {
+            let pool: Vec<String> = if stage1_full.is_empty() {
+                stage1.iter().map(|c| c.text.clone()).collect()
+            } else {
+                stage1_full.iter().map(|c| c.text.clone()).collect()
+            };
+            (pool, stage1_rank.is_some(), None, false, None)
+        };
 
         let us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
         let found_pos = eval_pool.iter().position(|t| t == expected);

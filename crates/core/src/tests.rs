@@ -2669,3 +2669,820 @@ fn route_a_merge_never_drops_exact_stage1_words_or_lets_single_rejection_bury_ha
         "ungrounded garbage `布暑` should still be pruned, got {texts:?}"
     );
 }
+
+#[cfg(feature = "neural-mlx")]
+fn make_stage1_cand(text: &str, score: f32, kind: MatchKind, consumed_bytes: usize) -> Candidate {
+    Candidate {
+        text: text.into(),
+        score,
+        kind,
+        consumed_bytes,
+    }
+}
+
+#[cfg(feature = "neural-mlx")]
+fn make_neural_cand(
+    text: &str,
+    lm_log_prob: f32,
+    channel_cost: f32,
+    is_exact: bool,
+    consumed_bytes: usize,
+) -> chime_neural::NeuralBeamCandidate {
+    chime_neural::NeuralBeamCandidate {
+        text: text.into(),
+        score: lm_log_prob + channel_cost,
+        lm_log_prob,
+        channel_cost,
+        is_exact,
+        consumed_bytes,
+    }
+}
+
+#[cfg(feature = "neural-mlx")]
+fn make_reg_engine(cfg: ChimeConfig) -> ChimeEngine {
+    let mut lex = Lexicon::new();
+    for (surf, py, lp) in [
+        ("升级", "sheng ji", -3.45),
+        ("审计", "shen ji", -4.24),
+        ("神机", "shen ji", -5.87),
+        ("乘机", "cheng ji", -4.60),
+        ("千乘", "qian sheng", -6.20),
+        ("墨迹", "mo ji", -5.50),
+        ("会计", "kuai ji", -4.10),
+        ("汇集", "hui ji", -4.80),
+        ("省级", "sheng ji", -3.91),
+        ("生计", "sheng ji", -4.65),
+        ("深基", "shen ji", -6.20),
+        ("生", "sheng", -5.0),
+        ("省", "sheng", -5.1),
+        ("致谢", "zhi xie", -5.17),
+        ("之", "zhi", -4.0),
+        ("苛刻", "ke ke", -5.00),
+        ("可可", "ke ke", -4.70),
+        ("可", "ke", -4.0),
+        ("实时", "shi shi", -3.80),
+        ("试试", "shi shi", -3.79),
+        ("是", "shi", -2.5),
+        ("落寞", "luo mo", -4.50),
+        ("落", "luo", -5.0),
+    ] {
+        lex.insert_pinyin_word(surf, py, lp, false);
+    }
+    ChimeEngine::with_custom_assets(cfg, lex, UserStore::new(), None, TuningConfig::default())
+}
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn reg283_fuzzy_shengji_preserves_shenji_on_page1_and_shenji_pref_beats_fuzzy_upgrade() {
+    let mut cfg = ChimeConfig::default();
+    cfg.fuzzy.en_eng = true;
+    cfg.fuzzy.fuzzy_penalty = 0.35;
+    let mut engine = make_reg_engine(cfg);
+    let now = 1_798_536_000_u64;
+
+    // 1. Exact repro: `升级` committed 19 times under `shengji`, while `审计` is a grounded
+    //    `en_eng` fuzzy match whose delta from `升级` exceeds 7.5 nats once habit boost applies.
+    for i in 0..19 {
+        engine
+            .user_store
+            .record_commit("shengji", "升级", "com.mitchellh.ghostty", now - 60 + i);
+    }
+    let stage1 = vec![
+        make_stage1_cand("升级", -3.45, MatchKind::Exact, 7),
+        make_stage1_cand("审计", -4.59, MatchKind::Fuzzy, 7),
+        make_stage1_cand("神机", -6.22, MatchKind::Fuzzy, 7),
+        make_stage1_cand("深基", -6.50, MatchKind::Fuzzy, 7),
+        make_stage1_cand("省级", -3.91, MatchKind::Exact, 7),
+        make_stage1_cand("生计", -4.65, MatchKind::Exact, 7),
+        make_stage1_cand("生", -12.41, MatchKind::Exact, 5),
+        make_stage1_cand("省", -12.45, MatchKind::Exact, 5),
+    ];
+    // Repro exact screenshot scenario (`ctx="好"`): `神机` slightly edges `审计` in raw BI-12L
+    // (`-14.64` vs `-14.88`), yet `审计` has much higher dictionary frequency (`-4.59` vs `-6.22`)
+    // and Ghostty app affinity (`4` commits under `shenji`) -> `审计` must beat `神机` on Page 1!
+    for i in 0..4 {
+        engine
+            .user_store
+            .record_commit("shenji", "审计", "com.mitchellh.ghostty", now - 30 + i);
+    }
+    let ncands = vec![
+        make_neural_cand("升级", -4.22, 0.0, true, 7),
+        make_neural_cand("神机", -14.64, -0.70, false, 7),
+        make_neural_cand("审计", -14.88, -0.70, false, 7),
+        make_neural_cand("生计", -13.89, 0.0, true, 7),
+    ];
+    let merged = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "好",
+        "shengji",
+        now,
+        &stage1,
+        ncands,
+    );
+    let pos_shenji = merged.iter().position(|c| c.text == "审计");
+    let pos_shenji_rare = merged.iter().position(|c| c.text == "神机");
+    let pos_single = merged.iter().position(|c| c.text == "生").unwrap();
+    assert!(
+        pos_shenji.is_some_and(|p| p < pos_single && p < 4),
+        "fuzzy `审计` must appear on Page 1 ahead of single-char partials, got {:?}",
+        merged.iter().map(|c| (&c.text, c.kind)).collect::<Vec<_>>()
+    );
+    assert!(
+        pos_shenji_rare.is_some_and(|r| pos_shenji.unwrap() < r),
+        "common fuzzy `审计` must rank ahead of rare `神机`, got {:?}",
+        merged.iter().map(|c| (&c.text, c.kind)).collect::<Vec<_>>()
+    );
+    assert!(
+        chime_phonetics::is_bound_archaic_polyphone_reading('乘', "sheng"),
+        "archaic reading `乘=sheng` must be guarded so `乘机` does not hijack `shengji`"
+    );
+    assert_eq!(
+        merged[pos_shenji.unwrap()].kind,
+        MatchKind::Fuzzy,
+        "fuzzy Route-A candidate must retain MatchKind::Fuzzy instead of TypoCorrected"
+    );
+    assert!(
+        merged.iter().any(|c| c.text == "深基"),
+        "secondary Stage-1 fuzzy candidate omitted from Route-A must never be dropped"
+    );
+
+    // 2. Sibling repro: typing exact `shenji` after rejecting fuzzy `升级` in favor of `审计` must
+    //    immediately lift exact `审计` to #1 over fuzzy `升级`.
+    engine
+        .user_store
+        .record_negative_feedback("shenji", "升级", "审计");
+    let stage1_exact = vec![
+        make_stage1_cand("审计", -4.24, MatchKind::Exact, 6),
+        make_stage1_cand("升级", -3.80, MatchKind::Fuzzy, 6),
+        make_stage1_cand("什", -12.65, MatchKind::Exact, 4),
+    ];
+    let ncands_exact = vec![
+        make_neural_cand("升级", -4.22, -0.70, false, 6),
+        make_neural_cand("审计", -10.66, 0.0, true, 6),
+    ];
+    let merged_exact = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "从一个苛刻的攻击者的角度继续大幅度",
+        "shenji",
+        now,
+        &stage1_exact,
+        ncands_exact,
+    );
+    assert_eq!(
+        merged_exact[0].text, "审计",
+        "preferred exact `审计` must beat fuzzy `升级` on `shenji`"
+    );
+}
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn reg284_grounded_short_words_beat_ungrounded_split_nonwords_with_context() {
+    let engine = make_reg_engine(ChimeConfig::default());
+    let now = 1_798_536_000_u64;
+
+    // 1. `zhixie` under `...补上对 #249 的`: grounded `致谢` must beat ungrounded `值写`/`值解`.
+    let merged_zhixie = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "fix CI 然后合并 252，补上对 #249 的",
+        "zhixie",
+        now,
+        &[
+            make_stage1_cand("致谢", -5.17, MatchKind::Exact, 6),
+            make_stage1_cand("之", -12.14, MatchKind::Exact, 3),
+        ],
+        vec![
+            make_neural_cand("值写", -11.98, 0.0, true, 6),
+            make_neural_cand("值解", -13.05, 0.0, true, 6),
+            make_neural_cand("致谢", -13.41, 0.0, true, 6),
+        ],
+    );
+    assert_eq!(
+        merged_zhixie[0].text,
+        "致谢",
+        "grounded dictionary word `致谢` must beat ungrounded non-word `值写`, got {:?}",
+        merged_zhixie
+            .iter()
+            .take(4)
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
+
+    // 2. `keke` under `...从一个`: grounded `苛刻` must beat ungrounded `磕磕`/`科科`.
+    let merged_keke = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "用同样的方式角度，从一个",
+        "keke",
+        now,
+        &[
+            make_stage1_cand("可可", -4.70, MatchKind::Exact, 4),
+            make_stage1_cand("苛刻", -5.00, MatchKind::Exact, 4),
+            make_stage1_cand("可", -12.24, MatchKind::Exact, 2),
+        ],
+        vec![
+            make_neural_cand("磕磕", -12.25, 0.0, true, 4),
+            make_neural_cand("科科", -13.12, 0.0, true, 4),
+            make_neural_cand("苛刻", -13.62, 0.0, true, 4),
+        ],
+    );
+    assert_eq!(
+        merged_keke[0].text,
+        "苛刻",
+        "grounded dictionary word `苛刻` must beat ungrounded `磕磕`, got {:?}",
+        merged_keke
+            .iter()
+            .take(4)
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn reg285_contextual_habit_yields_to_strong_context_but_keeps_standalone_and_oov_authority() {
+    let mut engine = make_reg_engine(ChimeConfig::default());
+    let now = 1_798_536_000_u64;
+
+    // Build a 9-commit habit for `shishi -> 试试` (which would previously hard-lock #1).
+    for i in 0..9 {
+        engine
+            .user_store
+            .record_commit("shishi", "试试", "com.mitchellh.ghostty", now - 60 + i);
+    }
+    let stage1 = vec![
+        make_stage1_cand("实时", -3.80, MatchKind::Exact, 6),
+        make_stage1_cand("试试", -3.79, MatchKind::Exact, 6),
+        make_stage1_cand("是", -11.27, MatchKind::Exact, 3),
+    ];
+    let ncands = vec![
+        make_neural_cand("实时", -6.03, 0.0, true, 6),
+        make_neural_cand("试试", -13.50, 0.0, true, 6),
+    ];
+
+    // 1. With strong left context (`查看日志的`), `实时` must win #1 while `试试` stays visible on
+    //    Page 1.
+    let merged_ctx = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "查看日志的",
+        "shishi",
+        now,
+        &stage1,
+        ncands.clone(),
+    );
+    assert_eq!(
+        merged_ctx[0].text, "实时",
+        "strong contextual winner `实时` must beat historical habit `试试`"
+    );
+    let pos_habit = merged_ctx.iter().position(|c| c.text == "试试");
+    assert!(
+        pos_habit.is_some_and(|p| p < 4),
+        "frequent habit `试试` must remain visible on Page 1, got {:?}",
+        merged_ctx
+            .iter()
+            .take(5)
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
+
+    // 2. Boundary counter-example: with empty left context (`""`), standalone `shishi` still
+    //    respects the user's personal habit floor (`试试` leads #1).
+    let merged_no_ctx = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "",
+        "shishi",
+        now,
+        &stage1,
+        ncands,
+    );
+    assert_eq!(
+        merged_no_ctx[0].text, "试试",
+        "standalone no-context typing must preserve personal habit priority"
+    );
+
+    // 3. Boundary counter-example: previously committed OOV phrase is never penalized by ungrounded
+    //    non-word penalty even under active left context.
+    engine
+        .user_store
+        .record_commit("luomo", "落墨", "com.mitchellh.ghostty", now - 10);
+    let merged_oov = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "启动",
+        "luomo",
+        now,
+        &[
+            make_stage1_cand("落寞", -4.50, MatchKind::Exact, 5),
+            make_stage1_cand("落", -11.0, MatchKind::Exact, 3),
+        ],
+        vec![
+            make_neural_cand("落墨", -8.00, 0.0, true, 5),
+            make_neural_cand("落寞", -9.00, 0.0, true, 5),
+        ],
+    );
+    assert_eq!(
+        merged_oov[0].text, "落墨",
+        "committed personal OOV phrase `落墨` must never suffer ungrounded penalty"
+    );
+}
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn reg286_apply_route_a_result_preserves_rolling_context_when_ax_context_is_empty() {
+    use chime_neural::{NeuralBeamCandidate, RouteAResult};
+
+    let mut engine = make_reg_engine(ChimeConfig::default());
+    let sid = engine.create_session("com.mitchellh.ghostty");
+    let now = 1_798_536_000_u64;
+
+    // Seed rolling app context (as happens in Ghostty when AX `context.left()` is empty) and a
+    // 9-commit habit for `试试` so empty-context merge would wrongly force `试试` to #1!
+    for i in 0..9 {
+        engine
+            .user_store
+            .record_commit("shishi", "试试", "com.mitchellh.ghostty", now - 60 + i);
+    }
+    engine.record_app_rolling_context("com.mitchellh.ghostty", "查看日志的");
+
+    // Type `shishi` with empty AX left context.
+    for b in *b"shishi" {
+        let _ = engine.process_key(sid, key(b, 0), now);
+    }
+    let pos = engine
+        .sessions
+        .iter()
+        .position(|s| s.id == SessionId(sid))
+        .unwrap();
+    assert!(
+        engine.sessions[pos].context.left().is_empty(),
+        "test requires empty AX left context to exercise rolling-context fallback"
+    );
+    assert!(
+        engine.effective_left_context(pos).contains("查看日志的"),
+        "effective_left_context must supplement empty AX left context from rolling entity bus"
+    );
+
+    let gen_id = engine.sessions[pos].composing.generation.raw();
+    let applied = engine.apply_route_a_result(
+        RouteAResult {
+            session_id: sid,
+            generation_id: gen_id,
+            candidates: vec![
+                NeuralBeamCandidate {
+                    text: "实时".into(),
+                    score: -6.03,
+                    lm_log_prob: -6.03,
+                    channel_cost: 0.0,
+                    is_exact: true,
+                    consumed_bytes: 6,
+                },
+                NeuralBeamCandidate {
+                    text: "试试".into(),
+                    score: -13.50,
+                    lm_log_prob: -13.50,
+                    channel_cost: 0.0,
+                    is_exact: true,
+                    consumed_bytes: 6,
+                },
+            ],
+            elapsed_ms: 12,
+            is_tier2: false,
+        },
+        SessionId(sid),
+        60,
+        now,
+    );
+    assert!(applied, "apply_route_a_result must apply fresh generation");
+    assert_eq!(
+        engine.sessions[pos].composing.all_candidates[0].text, "实时",
+        "async Route-A delivery must use effective_left_context so `实时` beats habit `试试`"
+    );
+}
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn reg287_universal_polyphone_grounding_vetoes_false_word_readings_in_route_a_merge() {
+    let mut cfg = ChimeConfig::default();
+    cfg.fuzzy.en_eng = true;
+    cfg.fuzzy.fuzzy_penalty = 0.35;
+    let engine = make_reg_engine(cfg);
+    let now = 1_798_536_000_u64;
+
+    // 1. `shengji`: `乘机` (authoritative reading `cheng ji`, NOT `sheng ji`) must be vetoed and
+    //    excluded from Page 1 even if raw BI-12L scored it higher than `升级` and `审计`!
+    let merged_shengji = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "好\n",
+        "shengji",
+        now,
+        &[
+            make_stage1_cand("升级", -3.45, MatchKind::Exact, 7),
+            make_stage1_cand("审计", -4.59, MatchKind::Fuzzy, 7),
+            make_stage1_cand("生", -12.41, MatchKind::Exact, 5),
+        ],
+        vec![
+            make_neural_cand("乘机", -11.44, 0.0, true, 7),
+            make_neural_cand("升级", -12.50, 0.0, true, 7),
+            make_neural_cand("审计", -13.10, -0.70, false, 7),
+        ],
+    );
+    assert_eq!(merged_shengji[0].text, "升级");
+    let pos_single = merged_shengji.iter().position(|c| c.text == "生").unwrap();
+    let pos_chengji = merged_shengji.iter().position(|c| c.text == "乘机");
+    assert!(
+        pos_chengji.is_none_or(|p| p > pos_single),
+        "false polyphone `乘机` must never appear on Page 1 for `shengji`, got {:?}",
+        merged_shengji.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+
+    // 2. `moji`: unlicensed secondary polyphone stitch `没记` (`没=mo`) must lose to `墨迹`.
+    let merged_moji = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "写字的",
+        "moji",
+        now,
+        &[
+            make_stage1_cand("墨迹", -5.50, MatchKind::Exact, 4),
+            make_stage1_cand("模", -12.55, MatchKind::Exact, 2),
+        ],
+        vec![
+            make_neural_cand("没记", -12.00, 0.0, true, 4),
+            make_neural_cand("墨迹", -14.00, 0.0, true, 4),
+        ],
+    );
+    assert_eq!(
+        merged_moji[0].text, "墨迹",
+        "grounded `墨迹` must beat unlicensed secondary-polyphone stitch `没记`"
+    );
+
+    // 3. `huiji`: contradictory dictionary reading `会计` (`kuai ji`, NOT `hui ji`) must be vetoed
+    //    so `汇集` wins #1.
+    let merged_huiji = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "把数据",
+        "huiji",
+        now,
+        &[
+            make_stage1_cand("汇集", -4.80, MatchKind::Exact, 5),
+            make_stage1_cand("会", -11.00, MatchKind::Exact, 3),
+        ],
+        vec![
+            make_neural_cand("会计", -8.00, 0.0, true, 5),
+            make_neural_cand("汇集", -11.00, 0.0, true, 5),
+        ],
+    );
+    assert_eq!(
+        merged_huiji[0].text, "汇集",
+        "contradictory `会计` under `huiji` must be vetoed so `汇集` wins #1"
+    );
+
+    // 4. Attested classical compound `qiansheng -> 千乘` passes cleanly at #1!
+    let merged_qiansheng = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "",
+        "qiansheng",
+        now,
+        &[
+            make_stage1_cand("千乘", -6.20, MatchKind::Exact, 9),
+            make_stage1_cand("千", -10.00, MatchKind::Exact, 4),
+        ],
+        vec![make_neural_cand("千乘", -10.00, 0.0, true, 9)],
+    );
+    assert_eq!(merged_qiansheng[0].text, "千乘");
+}
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn reg289_raw_canonical_pinyin_never_enters_candidates_even_if_historically_in_user_habits() {
+    let mut engine = make_reg_engine(ChimeConfig::default());
+    let now = 1_798_536_000_u64;
+
+    // Simulate historical pollution where `('shengji', 'shengji')` was recorded in `user_habits`.
+    engine
+        .user_store
+        .record_commit("shengji", "shengji", "com.mitchellh.ghostty", now - 30);
+
+    // 1. Stage-1 decode must NOT surface raw lowercase Pinyin `shengji` in candidates.
+    let s1 = engine.decode_stateless("shengji", "", "com.mitchellh.ghostty");
+    assert!(
+        !s1.iter().any(|c| c.text.eq_ignore_ascii_case("shengji")),
+        "raw canonical Pinyin `shengji` must not occupy Stage-1 candidates, got {:?}",
+        s1.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+
+    // 2. Route-A merge must ALSO exclude raw canonical Pinyin `shengji` even if passed in.
+    let merged = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "",
+        "shengji",
+        now,
+        &[
+            make_stage1_cand("升级", -3.45, MatchKind::Exact, 7),
+            make_stage1_cand("shengji", -1.31, MatchKind::Exact, 7),
+            make_stage1_cand("省级", -3.91, MatchKind::Exact, 7),
+            make_stage1_cand("生", -12.41, MatchKind::Exact, 5),
+        ],
+        vec![
+            make_neural_cand("升级", -4.22, 0.0, true, 7),
+            make_neural_cand("shengji", -6.00, 0.0, true, 7),
+            make_neural_cand("省级", -13.59, 0.0, true, 7),
+        ],
+    );
+    assert!(
+        !merged
+            .iter()
+            .any(|c| c.text.eq_ignore_ascii_case("shengji")),
+        "raw canonical Pinyin `shengji` must never occupy any candidate slot, got {:?}",
+        merged.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+
+    // 3. Boundary counter-example: genuine non-Pinyin tech word (`tensa`) is still preserved.
+    engine
+        .user_store
+        .record_commit("tensa", "tensa", "com.mitchellh.ghostty", now - 10);
+    let s1_en = engine.decode_stateless("tensa", "", "com.mitchellh.ghostty");
+    assert!(
+        s1_en.iter().any(|c| c.text == "tensa"),
+        "non-Pinyin English/tech word `tensa` must remain in candidates, got {:?}",
+        s1_en.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+}
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn reg290_long_sentence_fuzzy_and_calibrated_dynamic_entities_preserve_shenji() {
+    let mut cfg = ChimeConfig::default();
+    cfg.fuzzy.en_eng = true;
+    cfg.fuzzy.in_ing = true;
+    cfg.fuzzy.fuzzy_penalty = 0.35;
+    let mut engine = make_reg_engine(cfg);
+    engine
+        .lexicon
+        .insert_pinyin_word("升级", "sheng ji", -3.40, false);
+    engine
+        .lexicon
+        .insert_pinyin_word("省级", "sheng ji", -3.95, false);
+    engine
+        .lexicon
+        .insert_pinyin_word("生计", "sheng ji", -4.75, false);
+    engine
+        .lexicon
+        .insert_pinyin_word("审计", "shen ji", -4.24, false);
+    engine
+        .lexicon
+        .insert_pinyin_word("结果", "jie guo", -3.10, false);
+    engine
+        .lexicon
+        .insert_pinyin_word("如何", "ru he", -3.25, false);
+    engine
+        .lexicon
+        .insert_pinyin_word("金农", "jin nong", -6.30, false);
+    let now = 1_798_571_400_u64;
+
+    // 1. Exact repro: committing everyday common dictionary word `shengji -> 升级` 19 times and
+    //    recording it as a recent entity MUST NOT inject `升级` with a +4.2 nat dynamic entity
+    //    bonus into `shengjijieguoruhe`, whereas OOV personal names (`陈晓岚`) and rare domain
+    //    terms (`金农`, lp=-6.30) ARE preserved with calibrated boosts!
+    for i in 0..19 {
+        engine
+            .user_store
+            .record_commit("shengji", "升级", "com.mitchellh.ghostty", now - 600 + i);
+    }
+    engine.entity_bus.record_recent_entity("升级");
+    engine
+        .user_store
+        .record_commit("chenxiaolan", "陈晓岚", "com.mitchellh.ghostty", now - 60);
+    engine
+        .user_store
+        .record_commit("jinnong", "金农", "com.mitchellh.ghostty", now - 30);
+    engine.entity_bus.record_recent_entity("落墨");
+
+    let dyn_shengji =
+        engine.active_dynamic_entities("shengjijieguoruhe", "com.mitchellh.ghostty", now);
+    assert!(
+        !dyn_shengji.iter().any(|(_, surf, _)| surf == "升级"),
+        "everyday common word `升级` must not be injected as a Route-A DynamicEntity, got \
+         {dyn_shengji:?}"
+    );
+    let dyn_oov = engine.active_dynamic_entities(
+        "zhao_chenxiaolan_jinnong_luomo",
+        "com.mitchellh.ghostty",
+        now,
+    );
+    assert!(
+        dyn_oov
+            .iter()
+            .any(|(_, surf, boost)| surf == "陈晓岚" && *boost >= 2.1),
+        "OOV personal name `陈晓岚` must retain full DynamicEntity boost, got {dyn_oov:?}"
+    );
+    assert!(
+        dyn_oov
+            .iter()
+            .any(|(_, surf, boost)| surf == "金农" && *boost <= 1.20 && *boost > 0.0),
+        "rare domain term `金农` must receive a bounded calibrated boost (<=1.20), got {dyn_oov:?}"
+    );
+    assert!(
+        dyn_oov.iter().any(|(_, surf, _)| surf == "落墨"),
+        "recent OOV entity `落墨` must remain active in DynamicEntity, got {dyn_oov:?}"
+    );
+
+    // 2. Sibling: 6-char sentence `审计结果如何` is lexically grounded (`审计+结果+如何`), so
+    //    `merge_route_a_candidates` keeps fuzzy `审计结果如何` on Page 1 even as runner-up AND
+    //    Stage-1 partial prefixes preserve fuzzy `审计` for `shengjijieguoruhe`.
+    assert!(
+        chime_lexicon::is_lexically_grounded_cjk_sentence(&engine.lexicon, "审计结果如何"),
+        "valid 6-char sentence `审计结果如何` must be recognized as lexically grounded"
+    );
+    let s1_long = engine.decode_stateless("shengjijieguoruhe", "", "com.mitchellh.ghostty");
+    assert!(
+        s1_long
+            .iter()
+            .take(6)
+            .any(|c| c.text == "审计" && c.kind == MatchKind::Fuzzy),
+        "Stage-1 Page-1 prefixes for `shengjijieguoruhe` with en_eng=true must include fuzzy \
+         `审计`, got {:?}",
+        s1_long
+            .iter()
+            .take(6)
+            .map(|c| (&c.text, c.kind, c.score))
+            .collect::<Vec<_>>()
+    );
+
+    let merged_long = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "好。",
+        "shengjijieguoruhe",
+        now,
+        &s1_long,
+        vec![
+            make_neural_cand("升级结果如何", -21.20, 0.0, true, 17),
+            make_neural_cand("审计结果如何", -21.30, -0.70, false, 17),
+            make_neural_cand("生计结果如何", -28.40, 0.0, true, 17),
+        ],
+    );
+    let top2: Vec<&str> = merged_long
+        .iter()
+        .take(2)
+        .map(|c| c.text.as_str())
+        .collect();
+    assert_eq!(
+        top2,
+        vec!["升级结果如何", "审计结果如何"],
+        "lexically grounded 6-char fuzzy sentence `审计结果如何` must stay on Page-1 Slot #2 when \
+         runner-up, got {:?}",
+        merged_long
+            .iter()
+            .take(6)
+            .map(|c| (&c.text, c.kind, c.score))
+            .collect::<Vec<_>>()
+    );
+
+    // 3. Boundary counter-examples: forced 6-char gibberish stitch is NOT grounded, and disabling
+    //    `en_eng` prevents fuzzy `审计` from appearing in `shengjijieguoruhe` Stage-1 prefixes.
+    assert!(
+        !chime_lexicon::is_lexically_grounded_cjk_sentence(&engine.lexicon, "中果人明很号"),
+        "6-char forced gibberish stitch must not be classified as lexically grounded"
+    );
+    let mut strict_engine = make_reg_engine(ChimeConfig::default());
+    strict_engine
+        .lexicon
+        .insert_pinyin_word("升级", "sheng ji", -3.40, false);
+    strict_engine
+        .lexicon
+        .insert_pinyin_word("审计", "shen ji", -4.24, false);
+    strict_engine
+        .lexicon
+        .insert_pinyin_word("结果", "jie guo", -3.10, false);
+    strict_engine
+        .lexicon
+        .insert_pinyin_word("如何", "ru he", -3.25, false);
+    let s1_strict =
+        strict_engine.decode_stateless("shengjijieguoruhe", "", "com.mitchellh.ghostty");
+    assert!(
+        !s1_strict.iter().take(6).any(|c| c.text == "审计"),
+        "with en_eng=false, `审计` must not appear in `shengjijieguoruhe` prefixes, got {:?}",
+        s1_strict
+            .iter()
+            .take(6)
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[cfg(feature = "neural-mlx")]
+#[test]
+fn reg291_expanded_grid_prunes_long_sentence_viterbi_spam_and_promotes_winning_prefix_and_fuzzy_chars()
+ {
+    let mut cfg = ChimeConfig::default();
+    cfg.fuzzy.en_eng = true;
+    cfg.fuzzy.in_ing = true;
+    cfg.fuzzy.fuzzy_penalty = 0.35;
+    let mut engine = make_reg_engine(cfg);
+    for (surf, py, lp) in [
+        ("升级", "sheng ji", -3.40),
+        ("省级", "sheng ji", -3.95),
+        ("生计", "sheng ji", -4.15),
+        ("审计", "shen ji", -4.24),
+        ("结果", "jie guo", -3.10),
+        ("出来", "chu lai", -3.20),
+        ("告诉", "gao su", -3.30),
+        ("生", "sheng", -2.30),
+        ("省", "sheng", -3.10),
+        ("眚", "sheng", -8.40),
+        ("审", "shen", -3.60),
+        ("床前明月光", "chuang qian ming yue guang", -4.20),
+    ] {
+        engine.lexicon.insert_pinyin_word(surf, py, lp, false);
+    }
+    let now = 1_798_572_700_u64;
+    let raw = "shengjijieguochulaigaosuwo";
+
+    // 1. Exact repro: Stage-1 Viterbi full-span tail spam (`审计结果出来告诉沃/窝/蜗/卧`,
+    //    `生技结果出来告诉我`) must be pruned on 5+ char sentences, while legitimate tight neural
+    //    runner-up (`升级结果出来告诉我`) stays reachable AND #1's leading prefix `审计` is
+    //    promoted right to Slot #2!
+    let s1 = vec![
+        make_stage1_cand("升级结果出来告诉我", -9.0, MatchKind::Exact, raw.len()),
+        make_stage1_cand("生技结果出来告诉我", -10.1, MatchKind::Exact, raw.len()),
+        make_stage1_cand("审计结果出来告诉沃", -10.5, MatchKind::Fuzzy, raw.len()),
+        make_stage1_cand("审计结果出来告诉窝", -10.6, MatchKind::Fuzzy, raw.len()),
+        make_stage1_cand("审计结果出来告诉蜗", -10.7, MatchKind::Fuzzy, raw.len()),
+        make_stage1_cand("审计结果出来告诉卧", -10.8, MatchKind::Fuzzy, raw.len()),
+        make_stage1_cand("升级", -9.05, MatchKind::Exact, 7),
+        make_stage1_cand("省级", -9.51, MatchKind::Exact, 7),
+        make_stage1_cand("生计", -9.71, MatchKind::Exact, 7),
+        make_stage1_cand("审计", -10.22, MatchKind::Fuzzy, 7),
+        make_stage1_cand("生", -12.41, MatchKind::Exact, 5),
+        make_stage1_cand("省", -12.45, MatchKind::Exact, 5),
+    ];
+    let merged = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "",
+        raw,
+        now,
+        &s1,
+        vec![
+            make_neural_cand("审计结果出来告诉我", -22.50, -0.70, false, raw.len()),
+            make_neural_cand("升级结果出来告诉我", -27.20, 0.0, true, raw.len()),
+        ],
+    );
+    assert_eq!(merged[0].text, "审计结果出来告诉我");
+    assert_eq!(
+        merged[1].text,
+        "审计",
+        "leading word `审计` of #1 Route-A winner must promote to Slot #2, got {:?}",
+        merged.iter().take(8).map(|c| &c.text).collect::<Vec<_>>()
+    );
+    assert!(
+        merged.iter().any(|c| c.text == "升级结果出来告诉我"),
+        "tight neural runner-up `升级结果出来告诉我` must remain reachable"
+    );
+    for spam in [
+        "生技结果出来告诉我",
+        "审计结果出来告诉沃",
+        "审计结果出来告诉窝",
+        "审计结果出来告诉蜗",
+        "审计结果出来告诉卧",
+    ] {
+        assert!(
+            !merged.iter().any(|c| c.text == spam),
+            "Stage-1 Viterbi long-sentence spam `{spam}` must be pruned, got {:?}",
+            merged.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+    }
+
+    // 2. Sibling: common fuzzy single char `审` sorts ahead of obscure exact single char `眚` while
+    //    common exact chars (`生`, `省`) still lead cleanly.
+    let s1_decode = engine.decode_stateless(raw, "", "com.mitchellh.ghostty");
+    let pos_sheng = s1_decode.iter().position(|c| c.text == "生");
+    let pos_shen = s1_decode.iter().position(|c| c.text == "审");
+    let pos_rare = s1_decode.iter().position(|c| c.text == "眚");
+    assert!(
+        pos_sheng.is_some() && pos_shen.is_some() && pos_rare.is_some(),
+        "expected 生/审/眚 in Stage-1 single-char candidates, got {:?}",
+        s1_decode.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    assert!(pos_sheng < pos_shen && pos_shen < pos_rare);
+
+    // 3. Boundary counter-example: genuine whole-phrase 5-char static poem (`床前明月光`) in
+    //    Stage-1 is still preserved in overflow even when a neural competitor leads.
+    let raw_poem = "chuangqianmingyueguang";
+    let merged_poem = engine.merge_route_a_candidates(
+        "com.mitchellh.ghostty",
+        "",
+        raw_poem,
+        now,
+        &[
+            make_stage1_cand("床前明月光", -4.20, MatchKind::Exact, raw_poem.len()),
+            make_stage1_cand("床前", -9.00, MatchKind::Exact, 10),
+        ],
+        vec![make_neural_cand(
+            "窗前明月光",
+            -14.00,
+            0.0,
+            true,
+            raw_poem.len(),
+        )],
+    );
+    assert!(
+        merged_poem.iter().any(|c| c.text == "床前明月光"),
+        "whole-phrase static poem `床前明月光` must remain preserved in overflow"
+    );
+}

@@ -443,3 +443,27 @@ fn neural_scoring_port_trait_covers_safetensors_reranker() {
     assert_eq!(scores.len(), 2);
     NeuralScoringPort::trim_memory(&mut rr);
 }
+
+#[test]
+fn reg288_format_lm_left_context_preserves_turn_boundaries_without_smashing_lines() {
+    // Trailing newline after Enter (`"好\n"`) must terminate the turn with `'。'` instead of
+    // `.trim()` stripping `\n` into `"。好"` (which caused `BI-12L` to hallucinate `"好乘机"` /
+    // `"好神机"`).
+    assert_eq!(format_lm_left_context("好\n", 96, "。，"), "。好。");
+    assert_eq!(
+        format_lm_left_context("你看看代码\n第二行\n", 96, "。，"),
+        "。你看看代码。第二行。"
+    );
+    // Existing sentence-ending punctuation must not be doubled.
+    assert_eq!(
+        format_lm_left_context("已经有句号。\n", 96, "。，"),
+        "。已经有句号。"
+    );
+    // Mid-clause text without newline remains open for seamless continuation.
+    assert_eq!(
+        format_lm_left_context("查看日志的", 96, "。，"),
+        "。查看日志的"
+    );
+    // Empty / whitespace-only context returns the caller's fallback anchor.
+    assert_eq!(format_lm_left_context("   \n ", 96, "。，"), "。，");
+}

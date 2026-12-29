@@ -343,10 +343,16 @@ impl ChimeEngine {
         let record_training = self.config.record_training_samples;
         let record_timeline = record_training || self.config.voice.debug_mode;
 
+        let is_raw_canonical_pinyin_commit = plan.final_text.len() >= 2
+            && plan.final_text.eq_ignore_ascii_case(plan.learn_key)
+            && plan.final_text.bytes().all(|b| b.is_ascii_lowercase())
+            && chime_phonetics::can_segment_exact(plan.final_text)
+            && !self.lexicon.is_known_valid_english(plan.final_text);
+
         // Batch all per-commit SQLite WAL writes into a single atomic transaction (`clade:RFC-64`
         // M4.5).
         self.user_store.with_batch_transaction(|store| {
-            if !plan.is_ephemeral_dt {
+            if !plan.is_ephemeral_dt && !is_raw_canonical_pinyin_commit {
                 if let Some(ref rejected) = plan.top_rejected_pair {
                     store.record_negative_feedback(plan.learn_key, rejected, plan.final_text);
                 } else if let Some(ref prev_word_rej) = plan.auto_commit_override {

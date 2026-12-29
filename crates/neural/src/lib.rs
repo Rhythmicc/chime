@@ -567,7 +567,68 @@ impl SafetensorsReranker {
     pub fn is_pinyin_conditioned(&self) -> bool {
         self.config.is_pinyin_conditioned()
     }
+}
 
+/// Formats rolling/surrounding `left_context` for causal `BI-12L` conditioning while preserving
+/// turn boundaries (`\n` after Enter) as Chinese sentence terminators (`。`).
+///
+/// Crucially, calling `.trim()` blindly on `"好\n"` would strip the newline and smash the new
+/// line's first phrase directly onto `"好"` (`"好乘机"` / `"好神机"`). Preserving turn boundaries
+/// as `'。'` keeps the prior topic/conversation in KV-cache while signaling a fresh sentence.
+#[must_use]
+pub(crate) fn format_lm_left_context(
+    left_context: &str,
+    max_chars: usize,
+    empty_fallback: &str,
+) -> String {
+    let trimmed = left_context.trim();
+    if trimmed.is_empty() {
+        return empty_fallback.to_string();
+    }
+    let ended_with_newline = left_context
+        .trim_end_matches([' ', '\t', '\r'])
+        .ends_with('\n');
+    let is_turn_punct = |c: char| {
+        matches!(
+            c,
+            '。' | '！' | '？' | '.' | '!' | '?' | '；' | ';' | '：' | ':'
+        )
+    };
+    let mut normalized = String::with_capacity(trimmed.len() + 6);
+    let mut pending_break = false;
+    for ch in trimmed.chars() {
+        if ch == '\n' || ch == '\r' {
+            pending_break = true;
+            continue;
+        }
+        if pending_break {
+            if let Some(last) = normalized.chars().last()
+                && !is_turn_punct(last)
+            {
+                normalized.push('。');
+            }
+            pending_break = false;
+        }
+        normalized.push(ch);
+    }
+    if ended_with_newline
+        && let Some(last) = normalized.chars().last()
+        && !is_turn_punct(last)
+    {
+        normalized.push('。');
+    }
+
+    let chars: Vec<char> = normalized.chars().collect();
+    let start = chars.len().saturating_sub(max_chars);
+    let slice: String = chars[start..].iter().collect();
+    if slice.starts_with('。') {
+        slice
+    } else {
+        format!("。{slice}")
+    }
+}
+
+impl SafetensorsReranker {
     fn build_route_a_prefix_ids(
         &self,
         left_context: &str,
@@ -583,10 +644,8 @@ impl SafetensorsReranker {
             let mut prefix_ids = Vec::with_capacity(raw_input.len() + 48);
             prefix_ids.push(self.vocab.bos_token);
             if !trimmed_ctx.is_empty() {
-                let chars: Vec<char> = trimmed_ctx.chars().collect();
-                let start = chars.len().saturating_sub(88);
-                let slice: String = chars[start..].iter().collect();
-                let mut c_ids = self.vocab.encode(&slice, false);
+                let formatted = format_lm_left_context(left_context, 88, "");
+                let mut c_ids = self.vocab.encode(&formatted, false);
                 c_ids.retain(|&id| id != unk);
                 if c_ids.len() > 96 {
                     let drop = c_ids.len() - 96;
@@ -623,19 +682,7 @@ impl SafetensorsReranker {
             return prefix_ids;
         }
 
-        let has_left_ctx = !trimmed_ctx.is_empty();
-        let bounded_ctx: String = if has_left_ctx {
-            let chars: Vec<char> = trimmed_ctx.chars().collect();
-            let start = chars.len().saturating_sub(96);
-            let slice: String = chars[start..].iter().collect();
-            if slice.starts_with('。') {
-                slice
-            } else {
-                format!("。{slice}")
-            }
-        } else {
-            "。，".to_string()
-        };
+        let bounded_ctx = format_lm_left_context(left_context, 96, "。，");
         let mut prefix_ids = self.vocab.encode(&bounded_ctx, false);
         prefix_ids.retain(|&id| id != unk);
         if prefix_ids.is_empty() {
@@ -1239,20 +1286,8 @@ impl SafetensorsReranker {
         }
 
         // Bound sliding context window to the trailing 96 characters and always anchor RoPE
-        // position 0 with `"。"` so prefix-conditioned scoring shares the exact same positional
-        // manifold as standalone scoring and `Qwen3-6L` distillation!
-        let bounded_ctx: String = if has_left_ctx {
-            let chars: Vec<char> = trimmed_ctx.chars().collect();
-            let start = chars.len().saturating_sub(96);
-            let slice: String = chars[start..].iter().collect();
-            if slice.starts_with('。') {
-                slice
-            } else {
-                format!("。{slice}")
-            }
-        } else {
-            "。".to_string()
-        };
+        // position 0 with `"。"` while preserving `\n` turn boundaries as `'。'`.
+        let bounded_ctx = format_lm_left_context(left_context, 96, "。");
 
         let mut prefix_ids = self.vocab.encode(&bounded_ctx, false);
         prefix_ids.retain(|&id| id != unk);
@@ -1404,19 +1439,7 @@ impl SafetensorsReranker {
             return Vec::new();
         }
         let unk = self.vocab.unk_token;
-        let trimmed_ctx = left_context.trim();
-        let bounded_ctx: String = if trimmed_ctx.is_empty() {
-            "。".to_string()
-        } else {
-            let chars: Vec<char> = trimmed_ctx.chars().collect();
-            let start = chars.len().saturating_sub(96);
-            let slice: String = chars[start..].iter().collect();
-            if slice.starts_with('。') {
-                slice
-            } else {
-                format!("。{slice}")
-            }
-        };
+        let bounded_ctx = format_lm_left_context(left_context, 96, "。");
 
         let mut prefix_ids = self.vocab.encode(&bounded_ctx, false);
         prefix_ids.retain(|&id| id != unk);

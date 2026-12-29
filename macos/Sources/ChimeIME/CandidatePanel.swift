@@ -625,7 +625,13 @@ public final class CandidatePanel: NSPanel {
         }
         header.addArrangedSubview(collapseBtn)
 
-        rootStack.addArrangedSubview(header)
+        let gridStack = NSStackView()
+        gridStack.orientation = .vertical
+        gridStack.alignment = .width
+        gridStack.spacing = 6
+        gridStack.translatesAutoresizingMaskIntoConstraints = false
+
+        gridStack.addArrangedSubview(header)
 
         let candidates = response.candidates
         let activeRow = response.highlighted_index / 5
@@ -633,44 +639,85 @@ public final class CandidatePanel: NSPanel {
         // Cap per-cell width to the active monitor's visible width so 32–48 pt fonts on laptop
         // or split screens never overflow off-screen (GitHub #97).
         let maxGridInnerWidth = max(480.0, maxScreenWidth - 64.0)
-        let maxCellWidth = floor((maxGridInnerWidth - 24.0) / 5.0)
-        let gridCellMinWidth = min(max(96.0, ceil(fontSize * 6.0)), maxCellWidth)
+        let maxUniformCellWidth = floor((maxGridInnerWidth - 24.0) / 5.0)
+        let gridCellMinWidth = min(max(96.0, ceil(fontSize * 5.2)), maxUniformCellWidth)
+        let compactRowMinWidth = min(max(72.0, ceil(fontSize * 3.5)), maxUniformCellWidth)
+        let maxLongCellWidth = floor(maxGridInnerWidth * 0.54)
+        let horizontalInset = max(7.0, round(fontSize * 0.45))
 
         for r in 0..<min(5, totalRows) {
+            let rowSliceEnd = min(candidates.count, (r + 1) * 5)
+            let rowHasLongCell = (r * 5..<rowSliceEnd).contains { idx in
+                let num: Int? = (r == activeRow) ? (idx - r * 5 + 1) : nil
+                let attr = formatCandidate(
+                    displayNumber: num,
+                    item: candidates[idx],
+                    isSelected: idx == response.highlighted_index,
+                    fontSize: fontSize
+                )
+                return ceil(attr.size().width) + horizontalInset * 2.0 > gridCellMinWidth
+            }
+
             let rowStack = NSStackView()
             rowStack.orientation = .horizontal
             rowStack.alignment = .centerY
-            rowStack.distribution = .fillEqually
+            // Uniform short rows (single chars / 2–4 char words) use `.fillEqually` for a crisp
+            // 5-column rhythm; rows containing a multi-word sentence (`1. 审计结果出来告诉我`)
+            // use `.fill` so the sentence gets its full single-line width without wrapping or
+            // vertical clipping while short siblings sit cleanly beside it.
+            rowStack.distribution = rowHasLongCell ? .fill : .fillEqually
             rowStack.spacing = 6
+            rowStack.translatesAutoresizingMaskIntoConstraints = false
 
+            var firstShortCell: NSView?
             for c in 0..<5 {
                 let idx = r * 5 + c
                 if idx < candidates.count {
                     let isSelected = idx == response.highlighted_index
                     let numberBadge: Int? = (r == activeRow) ? (c + 1) : nil
+                    let isLongItem = rowHasLongCell && (candidates[idx].text.count >= 4)
                     let cell = buildCandidateCell(
                         clickIndex: idx,
                         displayNumber: numberBadge,
                         item: candidates[idx],
                         isSelected: isSelected,
                         fontSize: fontSize,
-                        fixedWidth: gridCellMinWidth,
-                        maxWidth: maxCellWidth,
-                        fixedHeight: cellHeight
+                        fixedWidth: rowHasLongCell ? compactRowMinWidth : gridCellMinWidth,
+                        maxWidth: isLongItem ? maxLongCellWidth : maxUniformCellWidth,
+                        fixedHeight: cellHeight,
+                        prioritizeFullWidth: isLongItem
                     )
                     rowStack.addArrangedSubview(cell)
+                    if rowHasLongCell && !isLongItem {
+                        if let anchor = firstShortCell {
+                            cell.widthAnchor.constraint(equalTo: anchor.widthAnchor).isActive = true
+                        } else {
+                            firstShortCell = cell
+                        }
+                    }
                 } else {
                     let empty = NSView()
                     empty.translatesAutoresizingMaskIntoConstraints = false
                     NSLayoutConstraint.activate([
-                        empty.widthAnchor.constraint(greaterThanOrEqualToConstant: gridCellMinWidth),
+                        empty.widthAnchor.constraint(
+                            greaterThanOrEqualToConstant: rowHasLongCell ? compactRowMinWidth : gridCellMinWidth
+                        ),
                         empty.heightAnchor.constraint(equalToConstant: cellHeight)
                     ])
                     rowStack.addArrangedSubview(empty)
+                    if rowHasLongCell {
+                        if let anchor = firstShortCell {
+                            empty.widthAnchor.constraint(equalTo: anchor.widthAnchor).isActive = true
+                        } else {
+                            firstShortCell = empty
+                        }
+                    }
                 }
             }
-            rootStack.addArrangedSubview(rowStack)
+            gridStack.addArrangedSubview(rowStack)
         }
+        gridStack.widthAnchor.constraint(lessThanOrEqualToConstant: maxGridInnerWidth).isActive = true
+        rootStack.addArrangedSubview(gridStack)
     }
 
     // MARK: - Helpers
@@ -683,7 +730,8 @@ public final class CandidatePanel: NSPanel {
         fontSize: CGFloat,
         fixedWidth: CGFloat?,
         maxWidth: CGFloat? = nil,
-        fixedHeight: CGFloat
+        fixedHeight: CGFloat,
+        prioritizeFullWidth: Bool = false
     ) -> NSView {
         let baseBg = isSelected ? theme.selectedBackground : theme.normalBackground
         let hoverBg = isSelected ? theme.selectedHoverBackground : theme.normalHoverBackground
@@ -708,8 +756,21 @@ public final class CandidatePanel: NSPanel {
                 fontSize: fontSize
             )
         )
+        // Strictly enforce single-line rendering so long sentences NEVER wrap onto 2 lines and
+        // clip vertically inside fixed-height pills.
+        label.usesSingleLineMode = true
+        label.maximumNumberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
+        label.cell?.wraps = false
+        label.cell?.isScrollable = false
         label.translatesAutoresizingMaskIntoConstraints = false
+        if prioritizeFullWidth {
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            container.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        } else {
+            container.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        }
         container.addSubview(label)
 
         let horizontalInset = max(7.0, round(fontSize * 0.45))

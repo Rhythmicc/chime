@@ -66,12 +66,12 @@ impl StaticLexiconLookup for Lexicon {
     }
 }
 
-/// Returns `true` when a multi-character pure-CJK candidate (`2..=4` chars) is backed by real
-/// static dictionary words rather than an unlexiconed character-by-character stitch
-/// (`中果`, `我急拥`, `输入发`, `握喜欢`).
+/// Returns `true` when a multi-character pure-CJK candidate (`2..=4` chars, or an exact static
+/// dictionary phrase/idiom of any length) is backed by real static dictionary words rather than an
+/// unlexiconed character-by-character stitch (`中果`, `我急拥`, `输入发`, `握喜欢`).
 ///
-/// Used identically by both Stage-1 (`finalize.rs`) and Stage-2 (`route_a.rs`) Top-5 quality
-/// gates so forced beam hallucinations never crowd out prefix words and common single characters.
+/// Used by Stage-1 (`finalize.rs`) so unguided Viterbi single-char perturbations on `5+` char
+/// sentences yield Slot #2 immediately to prefix words.
 pub fn is_lexically_grounded_cjk<L: StaticLexiconLookup + ?Sized>(lexicon: &L, text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
@@ -110,6 +110,70 @@ pub fn is_lexically_grounded_cjk<L: StaticLexiconLookup + ?Sized>(lexicon: &L, t
                 .is_some_and(|lp| lp >= -5.60);
     }
     false
+}
+
+/// Extends [`is_lexically_grounded_cjk`] to multi-word CJK sentences (`len >= 5`) for neural
+/// Route-A candidate gating (`route_a.rs`): uses word-coverage DP over `2..=4` char static
+/// dictionary words (`lp >= -6.20`, capped at 24 chars) so valid fuzzy/exact sentences
+/// (`审计结果如何` -> `审计+结果+如何`) stay grounded on Page 1 while forced-beam gibberish
+/// (`中果人明很号`) is rejected.
+pub fn is_lexically_grounded_cjk_sentence<L: StaticLexiconLookup + ?Sized>(
+    lexicon: &L,
+    text: &str,
+) -> bool {
+    if is_lexically_grounded_cjk(lexicon, text) {
+        return true;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    if len < 5 || !chars.iter().all(|c| ('\u{4E00}'..='\u{9FA5}').contains(c)) {
+        return false;
+    }
+    let capped = len.min(24);
+    let mut dp = [0usize; 25];
+    for i in 1..=capped {
+        dp[i] = dp[i - 1];
+        let max_w = 4.min(i);
+        for w in 2..=max_w {
+            let span: String = chars[(i - w)..i].iter().collect();
+            if lexicon
+                .lookup_cjk_static_log_prob(&span)
+                .is_some_and(|lp| lp >= -6.20)
+            {
+                dp[i] = dp[i].max(dp[i - w] + w);
+            }
+        }
+    }
+    dp[capped] * 3 >= capped * 2
+}
+
+/// Calibrates a Route-A `DynamicEntity` span prior boost against static dictionary frequency.
+///
+/// Route-A dynamic entity spans inject an unconditional log-prob boost directly inside neural beam
+/// search. OOV personal names and domain jargon (`陈晓岚`, `落墨`, `瘦金体`) genuinely need that
+/// prior to survive early-beam pruning, and rare specialized words (`lp < -5.20`) benefit from a
+/// bounded nudge (`<= 1.20 nats`). Everyday common dictionary words (`升级`, `试试`, `同意`,
+/// `结果`), however, already carry high native LM probability: injecting `+2.1..+4.2 nats` into
+/// every longer sentence overrides `BI-12L` contextual semantics and suppresses enabled fuzzy
+/// Pinyin (`shengjijieguoruhe` -> `审计结果如何`). Returns `None` for everyday common dictionary
+/// words so they decode purely via neural LM + calibrated post-beam habit fusion.
+pub fn calibrate_cjk_dynamic_entity_boost<L: StaticLexiconLookup + ?Sized>(
+    lexicon: &L,
+    surface: &str,
+    raw_boost: f32,
+) -> Option<f32> {
+    const COMMON_WORD_LOG_PROB: f32 = -5.20;
+    if !surface
+        .chars()
+        .all(|c| ('\u{4E00}'..='\u{9FA5}').contains(&c))
+    {
+        return Some(raw_boost);
+    }
+    match lexicon.lookup_cjk_static_log_prob(surface) {
+        None => Some(raw_boost),
+        Some(lp) if lp < COMMON_WORD_LOG_PROB => Some((raw_boost * 0.35).min(1.20)),
+        Some(_) => None,
+    }
 }
 
 /// Lifecycle-symmetric personal habit memory boundary decoupling decoders, merge policies, and
