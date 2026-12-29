@@ -2771,3 +2771,156 @@ fn e2e_4102_cross_layer_nightly_evolution_plus_route_a_never_poisons_30_commit_h
         "30-commit `部署` must stay on Page 1 after nightly evolution + Route A: {texts:?}"
     );
 }
+
+#[test]
+fn e2e_4125_live_session_fuzzy_long_sentence_grid_raw_pinyin_and_enter_context_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("user_store.db");
+    let make_lex = || {
+        let mut lex = dense_lexicon();
+        for (surf, py, lp) in [
+            ("升级", "sheng ji", -3.40),
+            ("省级", "sheng ji", -3.95),
+            ("生计", "sheng ji", -4.15),
+            ("审计", "shen ji", -4.24),
+            ("结果", "jie guo", -3.10),
+            ("出来", "chu lai", -3.20),
+            ("告诉", "gao su", -3.30),
+            ("如何", "ru he", -3.25),
+            ("我", "wo", -1.90),
+            ("生", "sheng", -2.30),
+            ("省", "sheng", -3.10),
+            ("眚", "sheng", -8.40),
+            ("审", "shen", -3.60),
+            ("好", "hao", -2.40),
+        ] {
+            lex.insert_pinyin_word(surf, py, lp, false);
+        }
+        lex
+    };
+
+    let mut cfg = ChimeConfig::default();
+    cfg.fuzzy.en_eng = true;
+    cfg.fuzzy.in_ing = true;
+    cfg.fuzzy.fuzzy_penalty = 0.35;
+
+    let store = UserStore::open_sqlite(&db_path).unwrap();
+    let mut eng = ChimeEngine::with_custom_assets(
+        cfg.clone(),
+        make_lex(),
+        store,
+        None,
+        TuningConfig::default(),
+    );
+    let sid = eng.create_session(APP_GHOSTTY);
+
+    // 1. Pressing Return on raw canonical non-English Pinyin `shengji` commits raw text directly
+    //    WITHOUT polluting `user_habits` or surfacing `shengji` in subsequent candidates.
+    let _ = type_ascii(&mut eng, sid, "shengji", NOW);
+    let ret = eng.process_key(
+        sid,
+        KeyEvent {
+            ascii_char: b'\r',
+            key_code: 0x24,
+            shift: false,
+            has_command_or_ctrl: false,
+            secure_input: false,
+        },
+        NOW + 1,
+    );
+    assert_eq!(ret.committed_text, "shengji");
+    drop(eng);
+
+    // Reload SQLite `user_store.db` from disk and verify zero `shengji` habit pollution.
+    let reloaded_store = UserStore::open_sqlite(&db_path).unwrap();
+    let mut eng = ChimeEngine::with_custom_assets(
+        cfg,
+        make_lex(),
+        reloaded_store,
+        None,
+        TuningConfig::default(),
+    );
+    let sid = eng.create_session(APP_GHOSTTY);
+    let r_shengji = type_ascii(&mut eng, sid, "shengji", NOW + 10);
+    assert!(
+        !r_shengji
+            .candidates
+            .iter()
+            .any(|c| c.text.eq_ignore_ascii_case("shengji")),
+        "raw canonical Pinyin `shengji` must never surface after reload: {:?}",
+        r_shengji
+            .candidates
+            .iter()
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        r_shengji
+            .candidates
+            .iter()
+            .take(6)
+            .any(|c| c.text == "审计"),
+        "fuzzy `审计` must appear on Page 1 of `shengji`: {:?}",
+        r_shengji
+            .candidates
+            .iter()
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
+    let _ = eng.process_key(sid, KEY_ESC, NOW + 11);
+
+    // 2. Typing a long fuzzy sentence and expanding the 5x5 grid exposes fuzzy prefix `审计` and
+    //    ranks common fuzzy single char `审` ahead of obscure exact char `眚`.
+    let _ = type_ascii(&mut eng, sid, "shengjijieguochulaigaosuwo", NOW + 20);
+    let expanded = eng.toggle_grid_expanded(sid);
+    assert!(expanded.grid_expanded);
+    let grid_texts: Vec<&str> = expanded
+        .candidates
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect();
+    assert!(
+        grid_texts.iter().take(6).any(|&t| t == "审计"),
+        "5x5 grid Page-1 must contain fuzzy prefix `审计`: {grid_texts:?}"
+    );
+    let pos_shen = grid_texts.iter().position(|&t| t == "审");
+    let pos_rare = grid_texts.iter().position(|&t| t == "眚");
+    assert!(
+        pos_shen.is_some() && pos_rare.is_none_or(|r| pos_shen.unwrap() < r),
+        "common fuzzy char `审` must appear ahead of rare `眚` in 5x5 grid: {grid_texts:?}"
+    );
+    let _ = eng.process_key(sid, KEY_ESC, NOW + 21);
+    let _ = eng.process_key(sid, KEY_ESC, NOW + 22);
+
+    // 3. Multi-turn Ghostty session preserves Enter turn boundary in rolling context without
+    //    smashing consecutive lines together.
+    let _ = type_ascii(&mut eng, sid, "hao", NOW + 30);
+    let committed = eng.process_key(
+        sid,
+        KeyEvent {
+            ascii_char: b' ',
+            key_code: 0x31,
+            shift: false,
+            has_command_or_ctrl: false,
+            secure_input: false,
+        },
+        NOW + 31,
+    );
+    assert_eq!(committed.committed_text, "好");
+    let _ = eng.process_key(
+        sid,
+        KeyEvent {
+            ascii_char: b'\r',
+            key_code: 0x24,
+            shift: false,
+            has_command_or_ctrl: false,
+            secure_input: false,
+        },
+        NOW + 32,
+    );
+    let history = eng.active_discourse_history(APP_GHOSTTY).unwrap_or("");
+    assert!(
+        history.ends_with("好\n"),
+        "Enter in Ghostty must preserve trailing newline turn boundary, got {history:?}"
+    );
+}

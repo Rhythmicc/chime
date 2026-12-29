@@ -27,11 +27,12 @@ use std::{
 use chime_lexicon::{
     CompiledDict, CompiledDictBuilder, DEFAULT_VARIANT_RULES, Lexicon, LexiconError,
     StaticLexiconLookup, VariantNormalizer, WordEntry, annotate_chinese_word,
-    build_comprehensive_lexicon, decode_dict_text_bytes, import_macos_text_replacements,
-    is_lexically_grounded_cjk, parse_bdict_bytes, parse_rime_dict_yaml, parse_scel_bytes,
+    build_comprehensive_lexicon, calibrate_cjk_dynamic_entity_boost, decode_dict_text_bytes,
+    evaluate_word_polyphone_grounding, import_macos_text_replacements, is_lexically_grounded_cjk,
+    is_lexically_grounded_cjk_sentence, parse_bdict_bytes, parse_rime_dict_yaml, parse_scel_bytes,
     parse_tsv_dict,
 };
-use chime_phonetics::{ShuangpinScheme, SyllableId, lookup_syllable};
+use chime_phonetics::{FuzzyConfig, ShuangpinScheme, SyllableId, lookup_syllable};
 use rusqlite::Connection;
 use smallvec::SmallVec;
 
@@ -3101,4 +3102,133 @@ fn e2e_2690_write_to_nonexistent_parent_returns_io_error_cleanly() {
     let lex = Lexicon::new();
     let res = CompiledDictBuilder::from_lexicon(&lex).write_to_file(&bad_path);
     assert!(res.is_err());
+}
+
+#[test]
+fn e2e_4124_polyphone_sentence_grounding_and_dynamic_entity_calibration_mmap_parity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mem = build_dense_flight_lexicon();
+    for (surf, py, lp) in [
+        ("乘", "cheng", -4.20),
+        ("乘", "sheng", -8.50),
+        ("没", "mei", -2.50),
+        ("没", "mo", -6.80),
+        ("乘机", "cheng ji", -4.60),
+        ("千乘", "qian sheng", -6.20),
+        ("沉没", "chen mo", -5.10),
+        ("会计", "kuai ji", -4.10),
+        ("银行", "yin hang", -3.20),
+        ("升级", "sheng ji", -3.40),
+        ("审计", "shen ji", -4.24),
+        ("结果", "jie guo", -3.10),
+        ("如何", "ru he", -3.25),
+        ("金农", "jin nong", -6.30),
+    ] {
+        mem.insert_pinyin_word(surf, py, lp, false);
+    }
+
+    let dict_path = dir.path().join("polyphone_calibration.imedict");
+    CompiledDictBuilder::from_lexicon(&mem)
+        .write_to_file(&dict_path)
+        .unwrap();
+    let mut mmap_lex = Lexicon::new();
+    mmap_lex.mount_compiled_mmap(&dict_path).unwrap();
+
+    let mut fuzzy = FuzzyConfig::default();
+    fuzzy.en_eng = true;
+    fuzzy.in_ing = true;
+    fuzzy.fuzzy_penalty = 0.35;
+
+    for (label, lex) in [("mem", &mem), ("mmap", &mmap_lex)] {
+        // 1. Universal word-level polyphone grounding parity across memory & mmap layers.
+        assert!(
+            evaluate_word_polyphone_grounding(lex, "shengji", "乘机", ShuangpinScheme::Full, fuzzy)
+                .exclude_from_front,
+            "{label}: shengji->乘机 must be vetoed"
+        );
+        assert!(
+            evaluate_word_polyphone_grounding(lex, "huiji", "会计", ShuangpinScheme::Full, fuzzy)
+                .exclude_from_front,
+            "{label}: huiji->会计 must be vetoed"
+        );
+        assert!(
+            evaluate_word_polyphone_grounding(lex, "yinxing", "银行", ShuangpinScheme::Full, fuzzy)
+                .exclude_from_front,
+            "{label}: yinxing->银行 must be vetoed"
+        );
+        assert!(
+            evaluate_word_polyphone_grounding(lex, "moji", "没记", ShuangpinScheme::Full, fuzzy)
+                .exclude_from_front,
+            "{label}: unlicensed moji->没记 must be vetoed"
+        );
+        assert!(
+            !evaluate_word_polyphone_grounding(
+                lex,
+                "qiansheng",
+                "千乘",
+                ShuangpinScheme::Full,
+                fuzzy
+            )
+            .is_violation(),
+            "{label}: attested qiansheng->千乘 must pass"
+        );
+        assert!(
+            !evaluate_word_polyphone_grounding(
+                lex,
+                "chenmole",
+                "沉没了",
+                ShuangpinScheme::Full,
+                fuzzy
+            )
+            .is_violation(),
+            "{label}: attested compound chenmole->沉没了 must pass"
+        );
+        assert!(
+            !evaluate_word_polyphone_grounding(
+                lex,
+                "shengji",
+                "审计",
+                ShuangpinScheme::Full,
+                fuzzy
+            )
+            .is_violation(),
+            "{label}: fuzzy shengji->审计 under en_eng=true must pass"
+        );
+
+        // 2. Multi-word sentence lexical grounding parity (5+ chars).
+        assert!(
+            is_lexically_grounded_cjk_sentence(lex, "审计结果如何"),
+            "{label}: 6-char real sentence must be grounded"
+        );
+        assert!(
+            !is_lexically_grounded_cjk_sentence(lex, "中果人明很号"),
+            "{label}: 6-char forced gibberish must not be grounded"
+        );
+        assert!(
+            !is_lexically_grounded_cjk(lex, "审计结果如何"),
+            "{label}: Stage-1 short-only grounding keeps 5+ non-idiom sentences false"
+        );
+
+        // 3. DynamicEntity CJK boost calibration parity.
+        assert_eq!(
+            calibrate_cjk_dynamic_entity_boost(lex, "升级", 4.20),
+            None,
+            "{label}: everyday common word `升级` must not get DynamicEntity boost"
+        );
+        let rare = calibrate_cjk_dynamic_entity_boost(lex, "金农", 4.20).unwrap();
+        assert!(
+            rare > 0.0 && rare <= 1.20,
+            "{label}: rare specialized term `金农` must receive bounded boost, got {rare}"
+        );
+        assert_eq!(
+            calibrate_cjk_dynamic_entity_boost(lex, "陈晓岚", 4.20),
+            Some(4.20),
+            "{label}: OOV personal name `陈晓岚` must keep full boost"
+        );
+        assert_eq!(
+            calibrate_cjk_dynamic_entity_boost(lex, "Rustack", 1.50),
+            Some(1.50),
+            "{label}: ASCII entity must keep full boost"
+        );
+    }
 }

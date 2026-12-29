@@ -12,7 +12,15 @@
 
 **Chime** is a 100% offline, zero-telemetry neural Chinese Pinyin IME and offline bilingual voice dictation engine for **macOS 14+ on Apple Silicon**, written in **Rust**, **Full-Stack Zero-MLX Native Metal 3.1 (zero C++ dependencies)**, and **Swift 6**.
 
-In **`v0.46.0`** (**Next-Gen `BI-12L r2 (e8_l8)` 14B Exact-SNLM 8-Bit Keyboard Backbone + Tier-2 Min-Char Escalation Gate (`min_candidate_chars = 4`) & Optional `Judge v6 (1.7B 8L Q4)` + Semver-Aware Base Model Resolution**):
+In **`v0.46.1`** (**Tensa 0.17.1 Native Metal 4 / 4.1 NAX Acceleration + Universal Word-Level Polyphone Grounding + Calibrated Dynamic Entity Priors, Long-Sentence Fuzzy Preservation & 5×5 Grid / Pill Typography Polish**):
+- **Tensa 0.17.1 Native Metal 4 / 4.1 NAX Hardware Acceleration (`PR #176`)**:
+  - Upgrades the full zero-MLX stack to `tensa 0.17.1`, enabling native Metal 4 / 4.1 NAX acceleration on M4/M5 & macOS 26 while staying 100% compatible with M1–M5 on macOS 14.0+.
+- **Universal Word-Level Polyphone Grounding, Turn-Boundary Context & Calibrated Fuzzy Ranking (`PR #178`)**:
+  - **Universal Mandarin Word-Level Polyphone Law (`chime-lexicon::polyphone`)**: Preserves all readings on single-character inputs while vetoing contradictory multi-char dictionary readings (`shengji → 乘机`, `huiji → 会计`, `yinxing → 银行`) and unlicensed secondary stitches (`moji → 没记`, `zhixie → 值解`), while licensing attested compounds (`千乘`, `沉没了`, `会计师`, `浑身解数`) and personal names.
+  - **Frequency-Calibrated Route-A Dynamic Entities & Long-Sentence Fuzzy Preservation**: Calibrates CJK `DynamicEntity` boosts against static dictionary frequency so OOV personal names retain full protection and rare domain terms get bounded nudges while everyday common words (`升级`, `试试`, `同意`) never inject `+4.2 nats` into longer sentences to override `BI-12L` contextual semantics or enabled fuzzy Pinyin (`shengjijieguoruhe → 审计结果如何`, `实时 > 试试`). Preserves Enter turn boundaries (`好\n → 好。`), Ghostty async rolling context, Stage-1/Route-A fuzzy Page-1 slots, and blocks raw canonical Pinyin (`shengji`) from occupying candidate slots or `user_habits`.
+- **5×5 Expanded Grid Hygiene & AppKit Pill Typography Polish (`PR #178`, `PR #180`)**:
+  - Prunes Stage-1 Viterbi long-sentence spam (`告诉沃/窝/蜗/卧`) from 5×5 overflow while keeping tight neural runner-ups and static idioms, promotes `#1`'s leading prefix word (`审计`) to Slot `#2`, and surfaces common fuzzy single chars (`什/身/深/神/审`) ahead of obscure exact chars. Fixes 2-line clipping and jagged row widths in the 5×5 expanded grid and restores crisp vertical glyph centering in compact candidate pills; backed by Rust UT, compiled mmap FT, full-session E2E, and live AppKit UI E2E (`REG-283`..`REG-294`).
+- **Continued `v0.46.0`** (**Next-Gen `BI-12L r2 (e8_l8)` 14B Exact-SNLM 8-Bit Keyboard Backbone + Tier-2 Min-Char Escalation Gate (`min_candidate_chars = 4`) & Optional `Judge v6 (1.7B 8L Q4)` + Semver-Aware Base Model Resolution**):
 - **Next-Gen `BI-12L r2 (e8_l8)` Keyboard Backbone (`229.6 MB`, 14B Listwise Exact-SNLM + 8-Bit Transformer Layers, `clade:RES-299`)**:
   - Trained under strict zero-leakage discipline with `Qwen/Qwen3-14B-Base` listwise distillation, Exact Unnormalized SNLM anchoring, and `e8_l8` 8-bit layer quantization to break past BI-12L's 4-bit information-density ceiling while keeping 100% compatibility with all existing sidecar heads (`EAGLE-1L` Ghost Tab, `SmartPunctHead`, and `LoraRouterHead`).
   - Surpasses `v0.30.0` across every Apple M5 Pro Native Metal 3.1 benchmark: `dev_suite` (1,258) **`95.71% (+0.16 pp)`**, blind `test_holdout` (1,010) **`95.64% (+0.10 pp, Hit@5 98.22% +0.30 pp)`**, and blind `test_holdout_10k` (10,000, apples-to-apples on `v0.45.6+` binary) **`80.45% (+18 cases)`**; existing users receive `chime-base-model-v0.46.0.zip` (`189 MB`) automatically via the silent background updater.
@@ -92,11 +100,11 @@ In **`v0.46.0`** (**Next-Gen `BI-12L r2 (e8_l8)` 14B Exact-SNLM 8-Bit Keyboard B
 
 - **Website & Interactive Live Demo**: [https://tyrchen.github.io/chime/](https://tyrchen.github.io/chime/)
 - **Research Paper (PDF)**: [*Chime: High-Accuracy On-Device Neural Pinyin Input via Bayesian Beam Search, Self-Normalizing 12-Layer Distillation, and Sub-500 MB Two-Tier Reranking*](https://tyrchen.github.io/chime/chime-paper.pdf) ([Typst sources in `paper/`](paper/))
-- **Latest macOS Installer, Edit-Tagger, Dual Voice Packs & Cartridges (`v0.46.0`)**: [GitHub Releases](https://github.com/tyrchen/chime/releases/latest)
+- **Latest macOS Installer, Edit-Tagger, Dual Voice Packs & Cartridges (`v0.46.1`)**: [GitHub Releases](https://github.com/tyrchen/chime/releases/latest)
 
 ---
 
-## Download & Installation (`v0.46.0`)
+## Download & Installation (`v0.46.1`)
 
 Requires **macOS 14.0 (Sonoma) / macOS 15 (Sequoia) / macOS 26 (Tahoe) or newer** on **Apple Silicon (`M1` / `M2` / `M3` / `M4` / `M5`)**.
 
@@ -117,9 +125,9 @@ brew uninstall --cask tyrchen/tap/chime
 
 | Artifact | Direct Download | Size | Notes |
 | :--- | :--- | ---: | :--- |
-| **macOS Full Installer (`.pkg`)** | [**`Chime-v0.46.0-macos-arm64.pkg`**](https://github.com/tyrchen/chime/releases/latest/download/Chime-macos-arm64.pkg) | `203 MB` | Bundles **Tensa 0.12 Full-Stack Zero-MLX / Zero-`unsafe` Native Metal 3.1 engine (`12.9 MiB`, 0 C++ deps)** + **New `v0.46.0` `BI-12L r2 (e8_l8)` 14B Exact-SNLM 8-bit Keyboard Backbone (`229.6 MB`) + Tier-2 `min_candidate_chars = 4` Escalation Gate + Semver Base-Model Resolution** + Browser Voice Freeze / IMK-AX Deadlock Cure + Exact Lexicon Candidate Preservation & Habit Suppression Silent Migration + 4,098-Test Flight-Recorder Orthogonal E2E Verified + Morpheme Single-Char Rebalance + Homophone Ping-Pong Cure + Bound Polyphone Guard + Top-5 Golden-Funnel Paging + Native OOV Personal-Name Memory + Strong-Typed Lifecycle Closure + Non-Conflicting Caps Lock Toggle + Shuangpin Fuzzy/Date Fixes + macOS 15 TIS Deduplication + Unified Deterministic Chinese Numeric ITN + Liquid Glass Panel Controls + Typeless Dual-Mode Voice + Nightly Flywheel + 3-stage orthogonal voice pipeline + `EAGLE-1L` + SmartPunct + `78 KB` incremental streaming Causal Neural VAD v2 (`M1–M5` / `macOS 14.0+`); installs to `~/Library/Input Methods/Chime.app` for **passwordless `13.8 MB` slim future updates and automatic model/pack syncing** |
-| **Portable App Bundle (`.zip`)** | [**`Chime-v0.46.0-macos-arm64.zip`**](https://github.com/tyrchen/chime/releases/latest/download/Chime-macos-arm64.zip) | `203 MB` | Unzip, drag `Chime.app` into `~/Library/Input Methods/`, and open once |
-| **Slim App Auto-Update Bundle** | [**`Chime-app-v0.46.0-macos-arm64.zip`**](https://github.com/tyrchen/chime/releases/download/v0.46.0/Chime-app-v0.46.0-macos-arm64.zip) | `13.8 MB` | App binary & resources only, used by the built-in silent updater |
+| **macOS Full Installer (`.pkg`)** | [**`Chime-v0.46.1-macos-arm64.pkg`**](https://github.com/tyrchen/chime/releases/latest/download/Chime-macos-arm64.pkg) | `203 MB` | Bundles **Tensa 0.17.1 Full-Stack Zero-MLX / Zero-`unsafe` Native Metal 3.1 / 4.1 NAX engine (0 C++ deps)** + **`v0.46.1` Universal Word-Level Polyphone Grounding + Calibrated Dynamic Entity Priors + Long-Sentence Fuzzy & 5×5 Grid Polish** + **`v0.46.0` `BI-12L r2 (e8_l8)` 14B Exact-SNLM 8-bit Keyboard Backbone (`229.6 MB`) + Tier-2 `min_candidate_chars = 4` Escalation Gate** + Browser Voice Freeze / IMK-AX Deadlock Cure + Exact Lexicon Candidate Preservation + 4,100+ Orthogonal Full-Stack E2E Verified + Nightly Flywheel + 3-stage orthogonal voice pipeline + `EAGLE-1L` + SmartPunct + `78 KB` streaming Causal Neural VAD v2 (`M1–M5` / `macOS 14.0+`); installs to `~/Library/Input Methods/Chime.app` for **passwordless `14.3 MB` slim future updates and automatic model/pack syncing** |
+| **Portable App Bundle (`.zip`)** | [**`Chime-v0.46.1-macos-arm64.zip`**](https://github.com/tyrchen/chime/releases/latest/download/Chime-macos-arm64.zip) | `203 MB` | Unzip, drag `Chime.app` into `~/Library/Input Methods/`, and open once |
+| **Slim App Auto-Update Bundle** | [**`Chime-app-v0.46.1-macos-arm64.zip`**](https://github.com/tyrchen/chime/releases/download/v0.46.1/Chime-app-v0.46.1-macos-arm64.zip) | `14.3 MB` | App binary & resources only, used by the built-in silent updater |
 | **Standalone Base Keyboard Model (`v0.46.0` · `BI-12L r2 e8_l8`)** | [**`chime-base-model-v0.46.0.zip`**](https://github.com/tyrchen/chime/releases/download/v0.46.0/chime-base-model-v0.46.0.zip) | `189 MB` | 14B Exact-SNLM listwise distilled 8-bit layer backbone (`229.6 MB` unzipped) + `EAGLE-1L` / `SmartPunct` / `LoraRouter` heads; auto-synced silently by the built-in updater |
 | **Bidirectional Voice Edit-Tagger (`v0.28.4`)** | [**`chime-voice-edit-tagger-v0.28.4.zip`**](https://github.com/tyrchen/chime/releases/download/v0.28.4/chime-voice-edit-tagger-v0.28.4.zip) | `74.4 MB` | 6-layer bidirectional `Qwen3-0.6B` 51K lossless-vocab 4-bit Native Metal 3.1 Pass 2 tagger (`~4.3 ms`, mathematically zero hallucination/truncation); 1-click install in **Settings → Voice Input** |
 | **Unified Polish & Rewrite LoRA (`v0.40.0` · `v16`)** | [**`chime-rewrite-lora-qwen3-1.7b-r16-v16.zip`**](https://github.com/tyrchen/chime/releases/download/v0.40.0/chime-rewrite-lora-qwen3-1.7b-r16-v16.zip) | `15.3 MB` | Rank-16 `v16` universal Chinese spoken-number ITN + open-domain homophone/swallowed-syllable polish LoRA mounted on the single resident `Qwen3-1.7B` rewrite worker (`93.3%` semantic numeric ITN, `0%` false edits on both negative suites, `KEEP p50 23 ms`) |
@@ -209,12 +217,12 @@ Keystrokes + Sliding 96-Char Context + Host Bundle ID
 | **`v0.18.0–v0.22.0` · + Optional `<500 MB` `14B-BI-16L` Tier-2 (14.5%)** | **`139.6 MB` (+481 MB)** | **`96.7%+`** | **`96.10%`** (`MRR 0.9746`) | **`94.55%`** (`MRR 0.9560`) | — | — |
 | **`v0.35.0` · `v0.30.0` BI-12L + Learned Fusion + Shared Prefix KV + Polyphone Priors (MLX)** | **`139.6 MB`** | **`95.0%+`** | **`95.47%`** (`MRR 0.9711`) | **`95.54%`** (`p50 88.0 ms`, `polyphone 100%`) | — | **`82.07%`** (`Hit@5 91.25%`) |
 | **`v0.36.0–v0.45.6` · Tensa 0.12 Full-Stack Zero-MLX / Zero-`unsafe` Native Metal 3.1 (`v0.30.0` BI-12L `e8_l4` + Browser Voice Freeze Cure & Exact Candidate Preservation + 4,098 Flight-Recorder Orthogonal E2E + `Rewrite-LoRA v16` · 0 C++ Deps)** | `139.6 MB` | `95.0%+` | `95.55%` (`Hit@3 98.81%`) | `95.54%` (`p50 67.5 ms`, `-89.7%` CPU) | — | `80.27%` *(apples-to-apples `v0.45.6+`)* |
-| **`v0.46.0` · `BI-12L r2 (e8_l8)` 14B Exact-SNLM Listwise 8-Bit Backbone (Solo)** | **`229.6 MB`** | **`95.0%+`** | **`95.71%`** (**`+0.16 pp`**, `MRR 0.9718`) | **`95.64%`** (**`Hit@5 98.22%`**, `MRR 0.9685`) | — | **`80.45%`** (**`+18 cases`**, `MRR 0.8411`) |
-| **`v0.46.0` · + Optional `Judge v6 (1.7B 8L Q4)` Tier-2 (`min_chars=4`, `10.1%` esc.)** | **`229.6 MB` (+402.7 MB)** | **`96.7%+`** | — | **`95.84%`** (**`+0.30 pp`**, `MRR 0.9695`) | — | **`80.27%`** (`p50 64.5 ms`) |
+| **`v0.46.0–v0.46.1` · `BI-12L r2 (e8_l8)` 14B Exact-SNLM Listwise 8-Bit Backbone + Metal 4.1 NAX + Word-Level Polyphone & Dynamic Entity Calibration (Solo)** | **`229.6 MB`** | **`95.0%+`** | **`95.71%`** (**`+0.16 pp`**, `MRR 0.9718`) | **`95.64%`** (**`Hit@5 98.22%`**, `MRR 0.9685`) | — | **`80.45%`** (**`+18 cases`**, `MRR 0.8411`) |
+| **`v0.46.0–v0.46.1` · + Optional `Judge v6 (1.7B 8L Q4)` Tier-2 (`min_chars=4`, `10.1%` esc.)** | **`229.6 MB` (+402.7 MB)** | **`96.7%+`** | — | **`95.84%`** (**`+0.30 pp`**, `MRR 0.9695`) | — | **`80.27%`** (`p50 64.5 ms`) |
 
-### `v0.46.0` Full-Stack Zero-MLX Native Metal 3.1 vs `v0.35.0` MLX Measured Benchmarks (Apple M5 Pro)
+### `v0.46.1` Full-Stack Zero-MLX Native Metal 3.1 / 4.1 vs `v0.35.0` MLX Measured Benchmarks (Apple M5 Pro)
 
-| Benchmark / Metric | `v0.35.0` MLX Baseline | `v0.46.0` Full-Stack Zero-MLX Metal 3.1 | Improvement |
+| Benchmark / Metric | `v0.35.0` MLX Baseline | `v0.46.1` Full-Stack Zero-MLX Native Metal | Improvement |
 | :--- | ---: | ---: | :--- |
 | **Blind `test_holdout` (1,010 cases, `beam=6`) Acc@1 / Hit@3** | `95.25% / 97.23%` | **`95.35% / 97.43%`** | **`+0.10% / +0.20%`** (`MRR 0.9627 → 0.9640`) |
 | **Blind `test_holdout` Latency `p50 / p95 / p99`** | `83.8 / 302.2 / 383.8 ms` | **`67.5 / 226.3 / 264.1 ms`** | **`-19.4% / -25.1% / -31.2%`** (`dev_suite p50 40.7 ms`) |
@@ -223,7 +231,7 @@ Keystrokes + Sliding 96-Char Context + Host Bundle ID
 | **`Chime.app` Main Binary / Slim Update Zip / `mlx.metallib`** | `28 MB` / `18.2 MB` / `1.4 MB` | **`11 MB` / `13.2 MB` / `0 B`** | **`-61%` binary, zero `libc++`, `~6.7×` faster release build** |
 | **Offline Voice (`Pro 1.7B` + Stream VAD + Pass 2 `SPEC_K=7`)** | VAD `25 ms` · P1 `229 ms` · P2 `173 ms` | **VAD `0.05 ms` · P1 `47–119 ms` · P2 `93–152 ms`** | **`300×+` VAD, `2–3×` voice E2E speedup (100% lossless)** |
 
-### Offline Bilingual Voice ASR & Chime Deliver Protocol v1 Progression (`v0.19.0 → v0.46.0` · Wave 5 → Tensa 0.12 Zero-`unsafe` Engine + Browser Freeze-Free HUD Preview + 3-Stage Orthogonal Voice Pipeline + Unified Numeric ITN + Dual-Mode Hands-Free & Variant Normalization + `Rewrite-LoRA v16`)
+### Offline Bilingual Voice ASR & Chime Deliver Protocol v1 Progression (`v0.19.0 → v0.46.1` · Wave 5 → Tensa 0.17 Zero-`unsafe` Metal 4.1 Engine + Browser Freeze-Free HUD Preview + 3-Stage Orthogonal Voice Pipeline + Unified Numeric ITN + Dual-Mode Hands-Free & Variant Normalization + `Rewrite-LoRA v16`)
 
 | Release & Model (`120K`-Vocab `Qwen3-ASR`) | Size | `FLEURS` CER ↓ | `ASCEND` Real CS ↓ | Biased Tech / Grad | `Deliver-75` (`Act` / `FR` / `Sil`) |
 | :--- | ---: | ---: | ---: | ---: | ---: |

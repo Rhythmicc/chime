@@ -632,6 +632,7 @@ public final class CandidatePanel: NSPanel {
         gridStack.translatesAutoresizingMaskIntoConstraints = false
 
         gridStack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: gridStack.widthAnchor).isActive = true
 
         let candidates = response.candidates
         let activeRow = response.highlighted_index / 5
@@ -715,6 +716,7 @@ public final class CandidatePanel: NSPanel {
                 }
             }
             gridStack.addArrangedSubview(rowStack)
+            rowStack.widthAnchor.constraint(equalTo: gridStack.widthAnchor).isActive = true
         }
         gridStack.widthAnchor.constraint(lessThanOrEqualToConstant: maxGridInnerWidth).isActive = true
         rootStack.addArrangedSubview(gridStack)

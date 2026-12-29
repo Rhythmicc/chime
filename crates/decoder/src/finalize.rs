@@ -668,7 +668,7 @@ impl LatticeDecoder {
                 let qualifies_front = front_full.len() < max_front
                     && (cand.kind == MatchKind::Completion
                         || is_custom
-                        || (cand.kind == MatchKind::Exact
+                        || (matches!(cand.kind, MatchKind::Exact | MatchKind::Fuzzy)
                             && if is_grounded {
                                 let max_delta = match top_full_chars {
                                     0..=2 => 3.0,
@@ -678,7 +678,10 @@ impl LatticeDecoder {
                                 };
                                 delta <= max_delta
                             } else {
-                                top_full_chars <= 3 && delta <= 1.2 && front_full.len() < 2
+                                cand.kind == MatchKind::Exact
+                                    && top_full_chars <= 3
+                                    && delta <= 1.2
+                                    && front_full.len() < 2
                             }));
                 if qualifies_front {
                     front_full.push(cand);

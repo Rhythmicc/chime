@@ -2633,4 +2633,137 @@ final class EndToEndFlightLifecycleTests: XCTestCase {
             _ = ChimeDiagnostics.shared.recentEventLines()
         }
     }
+
+    // E2E-4126 / REG-294
+    @MainActor
+    func testCandidatePanelCompactVerticalCenteringAndExpanded5x5SingleLineLayout() throws {
+        // Ensure AppKit is initialized for headless XCTest layout measurement.
+        _ = NSApplication.shared
+        defer { CandidatePanel.shared.hide() }
+
+        func collectTextFields(in view: NSView) -> [NSTextField] {
+            var out: [NSTextField] = []
+            if let tf = view as? NSTextField { out.append(tf) }
+            for sub in view.subviews { out.append(contentsOf: collectTextFields(in: sub)) }
+            return out
+        }
+
+        func collectHorizontalRowStacks(in view: NSView) -> [NSStackView] {
+            var out: [NSStackView] = []
+            if let sv = view as? NSStackView, sv.orientation == .horizontal, sv.arrangedSubviews.count == 5 {
+                out.append(sv)
+            }
+            for sub in view.subviews { out.append(contentsOf: collectHorizontalRowStacks(in: sub)) }
+            return out
+        }
+
+        func decodeResponse(_ json: String) throws -> ChimeResponse {
+            try JSONDecoder().decode(ChimeResponse.self, from: Data(json.utf8))
+        }
+
+        // 1. Compact bar (`1. 发版  2. 法办  3. 发  4. 法  5. 罚  6. 乏`): every candidate label must
+        //    keep `usesSingleLineMode == false` (avoiding AppKit legacy descent inflation / upward
+        //    glyph shift), `maximumNumberOfLines == 1`, and stay vertically centered inside its pill.
+        let compactResp = try decodeResponse(#"""
+        {
+          "handled": true, "committed_text": "", "preedit_text": "fa'ban",
+          "candidates": [
+            {"text":"发版","score":-2.1,"kind":"Exact","consumed_bytes":5},
+            {"text":"法办","score":-3.2,"kind":"Exact","consumed_bytes":5},
+            {"text":"发","score":-4.1,"kind":"Exact","consumed_bytes":2},
+            {"text":"法","score":-4.2,"kind":"Exact","consumed_bytes":2},
+            {"text":"罚","score":-4.3,"kind":"Exact","consumed_bytes":2},
+            {"text":"乏","score":-4.4,"kind":"Exact","consumed_bytes":2}
+          ],
+          "highlighted_index": 0, "page_index": 0, "total_pages": 2,
+          "inline_english_mode": false, "chinese_punctuation": true,
+          "grid_expanded": false, "ghost_text": "",
+          "candidate_layout": "horizontal", "candidate_font_size": 24,
+          "show_status_toast": false, "replace_prev_chars": 0,
+          "toast_override": "", "generation_id": 1
+        }
+        """#)
+        CandidatePanel.shared.update(
+            response: compactResp,
+            caretRect: NSRect(x: 200, y: 400, width: 2, height: 22),
+            preservePosition: false
+        )
+        let compactRoot = try XCTUnwrap(CandidatePanel.shared.contentView)
+        compactRoot.layoutSubtreeIfNeeded()
+        let compactLabels = collectTextFields(in: compactRoot).filter { $0.stringValue.contains(". ") }
+        XCTAssertEqual(compactLabels.count, 6)
+        for label in compactLabels {
+            XCTAssertFalse(
+                label.usesSingleLineMode,
+                "candidate label must not enable usesSingleLineMode (causes upward glyph shift)"
+            )
+            XCTAssertEqual(label.maximumNumberOfLines, 1)
+            XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
+            XCTAssertEqual(label.cell?.truncatesLastVisibleLine, true)
+            let parent = try XCTUnwrap(label.superview)
+            XCTAssertLessThanOrEqual(label.frame.height, parent.bounds.height + 0.5)
+            XCTAssertLessThanOrEqual(
+                abs(label.frame.midY - parent.bounds.midY),
+                1.5,
+                "candidate label `\(label.stringValue)` must stay vertically centered inside pill"
+            )
+        }
+
+        // 2. Expanded 5x5 grid with an 8-char leading sentence (`1. 审计结果出来告诉我`):
+        //    no 2-line wrapping or vertical clipping, long cell expands wider than short siblings,
+        //    and Row 1 + Row 2 share the exact same full width (no jagged right-edge void).
+        let gridResp = try decodeResponse(#"""
+        {
+          "handled": true, "committed_text": "", "preedit_text": "sheng'ji'jie'guo'chu'lai'gao'su'wo",
+          "candidates": [
+            {"text":"审计结果出来告诉我","score":-20.4,"kind":"Fuzzy","consumed_bytes":26},
+            {"text":"审计","score":-24.0,"kind":"Fuzzy","consumed_bytes":7},
+            {"text":"升级","score":-24.1,"kind":"Exact","consumed_bytes":7},
+            {"text":"省级","score":-24.5,"kind":"Exact","consumed_bytes":7},
+            {"text":"生计","score":-24.7,"kind":"Exact","consumed_bytes":7},
+            {"text":"生","score":-26.0,"kind":"Exact","consumed_bytes":5},
+            {"text":"省","score":-26.1,"kind":"Exact","consumed_bytes":5},
+            {"text":"声","score":-26.2,"kind":"Exact","consumed_bytes":5},
+            {"text":"胜","score":-26.3,"kind":"Exact","consumed_bytes":5},
+            {"text":"盛","score":-26.4,"kind":"Exact","consumed_bytes":5}
+          ],
+          "highlighted_index": 0, "page_index": 0, "total_pages": 2,
+          "inline_english_mode": false, "chinese_punctuation": true,
+          "grid_expanded": true, "ghost_text": "",
+          "candidate_layout": "horizontal", "candidate_font_size": 24,
+          "show_status_toast": false, "replace_prev_chars": 0,
+          "toast_override": "", "generation_id": 2
+        }
+        """#)
+        CandidatePanel.shared.update(
+            response: gridResp,
+            caretRect: NSRect(x: 200, y: 400, width: 2, height: 22),
+            preservePosition: false
+        )
+        let gridRoot = try XCTUnwrap(CandidatePanel.shared.contentView)
+        gridRoot.layoutSubtreeIfNeeded()
+        let rows = collectHorizontalRowStacks(in: gridRoot)
+        XCTAssertEqual(rows.count, 2, "expected 2 candidate rows in 5x5 grid")
+        let row0 = rows[0]
+        let row1 = rows[1]
+        XCTAssertLessThanOrEqual(
+            abs(row0.frame.width - row1.frame.width),
+            1.5,
+            "mixed long-sentence row and uniform short row must align to identical right edge"
+        )
+        let longCell = row0.arrangedSubviews[0]
+        let shortSibling = row0.arrangedSubviews[1]
+        XCTAssertGreaterThan(
+            longCell.frame.width,
+            shortSibling.frame.width + 40.0,
+            "8-char leading sentence cell must expand wider than short 2-char sibling instead of wrapping"
+        )
+        for label in collectTextFields(in: row0) + collectTextFields(in: row1) {
+            XCTAssertFalse(label.usesSingleLineMode)
+            XCTAssertEqual(label.maximumNumberOfLines, 1)
+            let parent = try XCTUnwrap(label.superview)
+            XCTAssertLessThanOrEqual(label.frame.height, parent.bounds.height + 0.5)
+            XCTAssertLessThanOrEqual(abs(label.frame.midY - parent.bounds.midY), 1.5)
+        }
+    }
 }

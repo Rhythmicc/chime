@@ -1489,3 +1489,18 @@ entries:
     test: chime_core::tests::reg291_expanded_grid_prunes_long_sentence_viterbi_spam_and_promotes_winning_prefix_and_fuzzy_chars
     area: expanded-grid-hygiene-and-layout
     summary: Prune Stage-1 Viterbi long-sentence spam from 5x5 overflow while preserving tight neural runner-ups and static idioms, promote #1 Route-A leading prefix word to Slot #2, interleave high-freq fuzzy single chars ahead of rare exact chars, and enforce single-line balanced 5x5 Swift grid layout without clipping
+  - id: REG-292
+    e2e_id: E2E-4124
+    test: lexicon_io_flight_e2e::e2e_4124_polyphone_sentence_grounding_and_dynamic_entity_calibration_mmap_parity
+    area: lexicon-mmap-parity-ft
+    summary: Functional/E2E parity across in-memory and compiled mmap .imedict for universal word-level polyphone grounding, 5+ char sentence grounding, and CJK DynamicEntity frequency calibration
+  - id: REG-293
+    e2e_id: E2E-4125
+    test: route_a_context_flight_e2e::e2e_4125_live_session_fuzzy_long_sentence_grid_raw_pinyin_and_enter_context_lifecycle
+    area: core-session-e2e
+    summary: End-to-end ChimeEngine process_key + SQLite reload lifecycle verifying raw Pinyin Return hygiene, fuzzy Page-1 preservation, 5x5 grid prefix & fuzzy char ordering, and Ghostty Enter turn-boundary context
+  - id: REG-294
+    e2e_id: E2E-4126
+    test: EndToEndFlightLifecycleTests::testCandidatePanelCompactVerticalCenteringAndExpanded5x5SingleLineLayout
+    area: swift-candidate-panel-ui-e2e
+    summary: Live AppKit CandidatePanel UI E2E asserting vertical glyph centering (no usesSingleLineMode descent shift), single-line truncation without clipping, wide long-sentence cell allocation, and uniform right-edge alignment across 5x5 grid rows

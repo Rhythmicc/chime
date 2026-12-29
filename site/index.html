@@ -155,7 +155,7 @@
       <div class="container">
         <div class="section-header">
           <p class="eyebrow" data-i18n="bench.eyebrow">零泄露官方评测基准（键盘 22,328 条 + 离线语音全消融矩阵）</p>
-          <h2 data-i18n="bench.title">端到端准确率与内存演进（v0.10.0 → v0.46.0 · BI-12L r2 e8_l8 14B 蒸馏底座 + Tier-2 长度门控 &amp; Judge v6）</h2>
+          <h2 data-i18n="bench.title">端到端准确率与内存演进（v0.10.0 → v0.46.1 · BI-12L r2 e8_l8 14B 蒸馏底座 + Metal 4.1 NAX + 词级多音字与动态实体校准）</h2>
           <p data-i18n="bench.desc">
             键盘侧覆盖 5 套官方测试集（含 <code>test_holdout</code> 1,010 条与 <code>test_holdout_10k</code> 10,000 条严格盲测）；语音侧覆盖 <code>FLEURS</code>、<code>ASCEND</code> 真实人声中英混说、<code>Bilingual-Tech-30</code>（75 实体）、<code>Deliver-75</code> 与 <code>W12-Grad24</code> 毕业套件。
           </p>
@@ -255,7 +255,7 @@
                 <td class="num">80.27% (同口径)</td>
               </tr>
               <tr class="highlight">
-                <td><code>v0.46.0</code> · <strong><code>BI-12L r2 (e8_l8)</code> 14B Exact-SNLM 列表蒸馏 8-bit 键盘底座 + <code>min_candidate_chars=4</code> Tier-2 门控（单模型 / +可选 <code>Judge v6 Q4</code>）</strong></td>
+                <td><code>v0.46.0–v0.46.1</code> · <strong><code>BI-12L r2 (e8_l8)</code> 14B Exact-SNLM 列表蒸馏 8-bit 键盘底座 + Metal 4.1 NAX + 词级多音字与动态实体校准（单模型 / +可选 <code>Judge v6 Q4</code>）</strong></td>
                 <td class="num"><strong>229.6 MB</strong> (+402.7 MB 可选)</td>
                 <td class="num"><strong>95.71%</strong> (+0.16 pp)</td>
                 <td class="num"><strong>95.64%</strong> / <strong>95.84% (+J6)</strong></td>
@@ -270,9 +270,9 @@
           <table class="bench-table">
             <thead>
               <tr>
-                <th>v0.46.0 全栈零 MLX 原生 Metal 3.1 vs MLX 实测对比（Apple M5 Pro 本机）</th>
+                <th>v0.46.1 全栈零 MLX 原生 Metal 3.1 / 4.1 vs MLX 实测对比（Apple M5 Pro 本机）</th>
                 <th class="num">v0.35.0 MLX 基线</th>
-                <th class="num">v0.46.0 全栈零 MLX Metal 3.1</th>
+                <th class="num">v0.46.1 全栈零 MLX 原生 Metal</th>
                 <th class="num">改善幅度</th>
               </tr>
             </thead>
@@ -437,7 +437,7 @@
                 <td class="num"><strong>短句 35 ms 极速 · 长句 &lt;=50% 占空比</strong></td>
               </tr>
               <tr class="highlight">
-                <td><code>v0.43.0–v0.46.0</code> · <strong>Tensa 0.12 <code>tensa-qwen3-asr</code> 零 <code>unsafe</code> 底座 + 浏览器零卡死纯 HUD 语音预览 + Typeless 混合双模免提语音 + 异形词规范化 + 第一性原理统一中文数字 ITN（含古文无量词守卫 E5、SI 词头/钟点保护、算式中文标点保真与 35ms 快通）与数字守恒校验</strong></td>
+                <td><code>v0.43.0–v0.46.1</code> · <strong>Tensa 0.17 <code>tensa-qwen3-asr</code> 零 <code>unsafe</code> Metal 4.1 底座 + 浏览器零卡死纯 HUD 语音预览 + Typeless 混合双模免提语音 + 异形词规范化 + 第一性原理统一中文数字 ITN（含古文无量词守卫 E5、SI 词头/钟点保护、算式中文标点保真与 35ms 快通）与数字守恒校验</strong></td>
                 <td class="num"><strong>0 额外权重</strong></td>
                 <td class="num"><strong>100 条门禁 100/100</strong></td>
                 <td class="num"><strong>反误伤 0.00% (0/27)</strong></td>
@@ -633,8 +633,24 @@ chime pack install /tmp/chime_private/personal-style.imepack</code></pre>
           <article class="release-card release-card-latest">
             <div class="release-head">
               <div class="release-meta">
-                <span class="release-tag">v0.46.0</span>
+                <span class="release-tag">v0.46.1</span>
                 <span class="release-badge-latest">最新</span>
+                <span class="release-date">2026-12-29</span>
+              </div>
+              <a class="release-link" href="https://github.com/tyrchen/chime/releases/tag/v0.46.1" target="_blank" rel="noopener">GitHub ↗</a>
+            </div>
+            <h3>Tensa 0.17.1 Metal 4.1 NAX 加速、通用词级多音字约束、动态实体词频校准与 5×5 面板精修</h3>
+            <ul class="release-list">
+              <li><strong>原生 Metal 4 / 4.1 NAX 升级（<code>PR #176</code>）</strong>：升级全栈至 <code>tensa 0.17.1</code>，在 M4/M5 及 macOS 26 启用 Metal 4.1 NAX 硬件张量路径，向后兼容 M1–M5 / macOS 14.0+。</li>
+              <li><strong>通用词级多音字约束与动态实体词频校准（<code>PR #178</code>）</strong>：新增 <code>chime-lexicon::polyphone</code> 拦截 <code>shengji → 乘机</code> / <code>huiji → 会计</code> / <code>moji → 没记</code> 等违背词级读音的拼接；按词频信息熵校准 Route-A 动态实体，阻止日常高频词（<code>升级</code>、<code>试试</code>）在长句中强加 <code>+4.2 nats</code> 压死 <code>BI-12L</code> 上下文与模糊音（根治 <code>shengjijieguoruhe → 审计结果如何</code>），同时修复回车换行上下文边界、Ghostty 异步滚动上文并禁止纯拼音占用候选位。</li>
+              <li><strong>5×5 展开网格净化与候选胶囊排版修复（<code>PR #178</code>、<code>PR #180</code>）</strong>：清除长句展开面板里的 Stage-1 尾部噪音（<code>告诉沃/窝/蜗/卧</code>），将获胜长句首词提权至 2 号位、高频模糊音单字前移；修复 5×5 长句折行裁切、行右缘不齐与候选胶囊文字偏上问题，并补齐 Rust UT/FT/E2E 与 Swift AppKit UI E2E（<code>REG-283</code>..<code>REG-294</code>）。</li>
+            </ul>
+          </article>
+
+          <article class="release-card">
+            <div class="release-head">
+              <div class="release-meta">
+                <span class="release-tag">v0.46.0</span>
                 <span class="release-date">2026-12-28</span>
               </div>
               <a class="release-link" href="https://github.com/tyrchen/chime/releases/tag/v0.46.0" target="_blank" rel="noopener">GitHub ↗</a>
