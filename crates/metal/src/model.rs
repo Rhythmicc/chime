@@ -234,6 +234,12 @@ impl MetalBi12lModel {
         self.ctx.device_name()
     }
 
+    /// Returns the active Apple Metal capability tier label (`metal4.1`, `metal4`, `metal3`).
+    #[must_use]
+    pub const fn metal_tier_label(&self) -> &'static str {
+        self.ctx.metal_tier_label()
+    }
+
     /// Returns total loaded weight bytes on GPU.
     #[must_use]
     pub const fn weight_bytes(&self) -> usize {

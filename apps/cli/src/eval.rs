@@ -959,7 +959,8 @@ pub(crate) fn run_large_bench(
         let t_load = std::time::Instant::now();
         let mut slm = chime_neural::SafetensorsReranker::load_dir_with_loras(np, &lora_specs)?;
         let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
-        let _ = writeln!(out, "[backend=native-metal-3.1] model_load={load_ms:.1} ms");
+        let tier = slm.metal_tier_label();
+        let _ = writeln!(out, "[backend=native-{tier}] model_load={load_ms:.1} ms");
         slm.set_beam_config(tuning.beam);
         slm.set_channel_config(tuning.channel);
         if let Some((t2_dir, t2_cfg)) = tier2_spec {

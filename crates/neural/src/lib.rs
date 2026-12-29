@@ -221,10 +221,16 @@ impl SafetensorsReranker {
         self.engine.model.borrow_mut().trim_memory();
     }
 
-    /// Returns `true` (reranker always runs on the zero-MLX native Metal 3.1 engine).
+    /// Returns `true` (reranker always runs on the zero-MLX native Apple Metal engine).
     #[must_use]
     pub const fn is_native_metal(&self) -> bool {
         true
+    }
+
+    /// Returns the active Apple Metal backend tier label (`metal4.1`, `metal4`, `metal3`).
+    #[must_use]
+    pub fn metal_tier_label(&self) -> &'static str {
+        self.engine.model.borrow().metal_tier_label()
     }
 
     /// Loads a `Chime` neural reranker directory (`config.json`, `vocab.json`, `model.safetensors`)

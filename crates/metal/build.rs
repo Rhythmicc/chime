@@ -8,7 +8,7 @@
 use tensa_metal_build::{MetalBuildConfig, ShaderTiers, compile_shaders};
 
 fn main() {
-    let cfg = MetalBuildConfig::new("chime_custom", ShaderTiers::Metal3Only)
+    let cfg = MetalBuildConfig::new("chime_custom", ShaderTiers::Metal3And4)
         .const_name("CHIME_CUSTOM_METALLIB");
     compile_shaders(&cfg).unwrap_or_else(|e| {
         panic!("failed to compile chime_custom Metal shaders: {e}");

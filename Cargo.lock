@@ -1026,9 +1026,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-core"
-version = "0.12.1"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0847820119b9cc23beabf95fb3875f3e8c1d8782a37bc9b65ef19028b71fe970"
+checksum = "64fab78a7b0ba3548d36a76034d5a57f273c7ee2eda7e08d480c91474c980712"
 dependencies = [
  "half",
  "safetensors",
@@ -1040,9 +1040,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-metal"
-version = "0.12.1"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e25acbbf783ac38a202d2eb2c1129715f624d1553dddb2f95069bda42f046f"
+checksum = "42a5bb9337617fa0346c048a603c5dee1a301af4316716571009eae95e54d84f"
 dependencies = [
  "blake3",
  "dispatch2",
@@ -1055,15 +1055,15 @@ dependencies = [
 
 [[package]]
 name = "tensa-metal-build"
-version = "0.12.1"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2986e61bb022fe4a7e4fc3a50d5ddc47876bcea3efcbd32c9551bfd8a491b3fd"
+checksum = "375d2f522a4a0ac714382c381f2d0d3e7b5b9345c84c225a5eff13bd3e94411f"
 
 [[package]]
 name = "tensa-ops"
-version = "0.12.1"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ed2978905fe89a40e763f1aad2fd5759e42eee76a95a9145c00c896e8ec9753"
+checksum = "9bc36c90dafe7888f4f79d871de8c5f8d503be37b5604ce8190c54d413c28419"
 dependencies = [
  "half",
  "serde",
@@ -1075,9 +1075,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-qwen3"
-version = "0.12.1"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66ee57fc749866fad98a90ec25a219408aad563cd95bdab991687ae467f073b0"
+checksum = "b0912f6b6695be1641375fd466ae033428f6a69106ad1b0c312b80cda037034e"
 dependencies = [
  "half",
  "safetensors",
@@ -1091,9 +1091,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-qwen3-asr"
-version = "0.12.1"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e9d86f7adc4ef66ae380cfc37097a69dc964467497952af15ee95f287d8bfcc"
+checksum = "2472347dce410ac1e109d5485450c8a2da99777b6a26de804e5f85e139838cbe"
 dependencies = [
  "half",
  "serde",

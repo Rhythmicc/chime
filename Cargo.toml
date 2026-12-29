@@ -34,12 +34,12 @@ safetensors = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 smallvec = { version = "1.16", features = ["const_generics", "union"] }
-tensa-core = "0.12.1"
-tensa-metal = "0.12.1"
-tensa-metal-build = "0.12.1"
-tensa-ops = { version = "0.12.1", default-features = false, features = ["infer-f16", "metal3-only"] }
-tensa-qwen3 = "0.12.1"
-tensa-qwen3-asr = "0.12.1"
+tensa-core = "0.17.1"
+tensa-metal = "0.17.1"
+tensa-metal-build = "0.17.1"
+tensa-ops = { version = "0.17.1", default-features = false, features = ["infer-f16"] }
+tensa-qwen3 = "0.17.1"
+tensa-qwen3-asr = "0.17.1"
 thiserror = "2.0"
 toml = "1.2"
 

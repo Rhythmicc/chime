@@ -100,7 +100,20 @@ impl MetalContext {
         self.inner.device_name()
     }
 
-    /// Size in bytes of the embedded portable Metal 3.1 AOT libraries (`tensa-ops` +
+    /// Returns the active Apple Metal capability tier selected for `tensa-ops`
+    /// (`metal2`, `metal3`, `metal4`, or `metal4.1`).
+    #[must_use]
+    pub const fn metal_tier(&self) -> tensa_core::MetalTier {
+        self.ops_lib.tier()
+    }
+
+    /// Returns the human-readable backend tier label (e.g., `"metal4.1"`, `"metal4"`, `"metal3"`).
+    #[must_use]
+    pub const fn metal_tier_label(&self) -> &'static str {
+        self.ops_lib.tier().as_str()
+    }
+
+    /// Size in bytes of the embedded portable Metal 3 AOT libraries (`tensa-ops` +
     /// `chime_custom`).
     #[must_use]
     pub const fn aot_metallib_bytes() -> usize {
