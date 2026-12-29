@@ -420,17 +420,36 @@ public final class ChimeUpdateManager: ObservableObject {
         }
     }
 
+    /// Returns `true` when `bundledNeural` carries a strictly newer semantic `version.json` than
+    /// `installedNeural`, so full `.pkg`/`.zip` upgrades refresh `Application Support/Chime/neural`
+    /// while preserving newer user hot-updates and unversioned developer drop-ins.
+    public nonisolated static func shouldUpgradeBundledNeural(
+        installedVersion: String?,
+        bundledVersion: String?
+    ) -> Bool {
+        guard let installed = installedVersion, let bundled = bundledVersion else {
+            return false
+        }
+        return isVersionNewer(bundled, than: installed)
+    }
+
     /// Migrates bundled `Chime.app/Contents/Resources/neural` into `~/Library/Application Support/Chime/neural`
-    /// once (zero download) so subsequent App upgrades can use the lightweight ~22 MB `Chime-app` channel.
+    /// once (zero download) — or refreshes it when the bundled app carries a strictly newer base model
+    /// version — so subsequent App upgrades can use the lightweight ~22 MB `Chime-app` channel.
     @discardableResult
     private func migrateBundledNeuralIfNeeded(targetBundleURL: URL, manifest: ChimeReleaseManifest) -> Bool {
         let fm = FileManager.default
         let dstDir = Self.userNeuralDirectory
-        if fm.fileExists(atPath: dstDir.appendingPathComponent("model.safetensors").path) {
-            return true
-        }
         let bundledNeural = targetBundleURL.appendingPathComponent("Contents/Resources/neural", isDirectory: true)
-        guard fm.fileExists(atPath: bundledNeural.appendingPathComponent("model.safetensors").path) else {
+        let bundledExists = fm.fileExists(atPath: bundledNeural.appendingPathComponent("model.safetensors").path)
+        if fm.fileExists(atPath: dstDir.appendingPathComponent("model.safetensors").path) {
+            let installedVer = Self.readInstalledBaseModelVersion(at: dstDir)
+            let bundledVer = bundledExists ? Self.readInstalledBaseModelVersion(at: bundledNeural) : nil
+            if !Self.shouldUpgradeBundledNeural(installedVersion: installedVer, bundledVersion: bundledVer) {
+                return true
+            }
+        }
+        guard bundledExists else {
             return false
         }
         do {

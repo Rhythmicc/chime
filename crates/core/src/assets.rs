@@ -194,11 +194,8 @@ impl ChimeEngine {
     fn reload_neural_worker(&mut self, dir: &Path, lora_specs: Vec<LoraMountSpec>) {
         let user_neural_dir = dir.join("neural");
         let bundle_neural_dir = self.bundle_resources_dir.as_ref().map(|r| r.join("neural"));
-        let chosen_neural = if user_neural_dir.join("model.safetensors").exists() {
-            Some(user_neural_dir)
-        } else {
-            bundle_neural_dir.filter(|b| b.join("model.safetensors").exists())
-        };
+        let chosen_neural =
+            select_preferred_neural_dir(&user_neural_dir, bundle_neural_dir.as_deref());
         // Drop the previous Metal GPU worker BEFORE loading the replacement so peak RSS during
         // asset hot-reload never holds two resident model copies (`clade:RFC-64` M4.5).
         self.decoder.set_reranker(None);
@@ -666,5 +663,110 @@ impl chime_decoder::NeuralReranker for MidpointPrefixAdapter {
             true,
             Some(std::time::Duration::from_millis(5)),
         )
+    }
+}
+
+#[cfg(any(feature = "neural-mlx", test))]
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+#[cfg(any(feature = "neural-mlx", test))]
+fn read_neural_model_version(dir: &Path) -> Option<(u64, u64, u64)> {
+    let raw = std::fs::read_to_string(dir.join("version.json")).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    parse_semver_tuple(parsed.get("version")?.as_str()?)
+}
+
+/// Chooses between the user-writable `~/Library/Application Support/Chime/neural` directory and
+/// the app-bundled `Contents/Resources/neural` directory.
+///
+/// Prefers `bundle_dir` whenever BOTH exist and `bundle_dir/version.json` carries a strictly newer
+/// semantic version than `user_dir/version.json` (so full `.pkg`/`.zip` upgrades immediately load
+/// their newer base model instead of being shadowed by a stale copy in Application Support), while
+/// preserving user-side hot-updates (`user >= bundle`) and custom developer drop-ins without a
+/// `version.json` manifest.
+#[cfg(any(feature = "neural-mlx", test))]
+pub(crate) fn select_preferred_neural_dir(
+    user_dir: &Path,
+    bundle_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let user_ok = user_dir.join("model.safetensors").exists();
+    let bundle_ok = bundle_dir.is_some_and(|b| b.join("model.safetensors").exists());
+    match (user_ok, bundle_ok) {
+        (true, true) => {
+            let b_dir = bundle_dir?;
+            if let (Some(u_ver), Some(b_ver)) = (
+                read_neural_model_version(user_dir),
+                read_neural_model_version(b_dir),
+            ) && b_ver > u_ver
+            {
+                return Some(b_dir.to_path_buf());
+            }
+            Some(user_dir.to_path_buf())
+        }
+        (true, false) => Some(user_dir.to_path_buf()),
+        (false, true) => bundle_dir.map(Path::to_path_buf),
+        (false, false) => None,
+    }
+}
+
+#[cfg(test)]
+mod neural_dir_selection_tests {
+    use super::*;
+
+    fn write_fake_neural(dir: &Path, version: Option<&str>) {
+        std::fs::create_dir_all(dir).expect("mkdir");
+        std::fs::write(dir.join("model.safetensors"), b"fake").expect("write model");
+        if let Some(v) = version {
+            std::fs::write(dir.join("version.json"), format!(r#"{{"version":"{v}"}}"#))
+                .expect("write version");
+        }
+    }
+
+    #[test]
+    fn prefers_strictly_newer_bundle_over_stale_user_neural() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let user = tmp.path().join("user_neural");
+        let bundle = tmp.path().join("bundle_neural");
+        write_fake_neural(&user, Some("0.30.0"));
+        write_fake_neural(&bundle, Some("0.46.0"));
+        assert_eq!(
+            select_preferred_neural_dir(&user, Some(&bundle)).as_deref(),
+            Some(bundle.as_path())
+        );
+    }
+
+    #[test]
+    fn preserves_newer_or_equal_user_hot_update_and_unversioned_custom_dropin() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let user = tmp.path().join("user_neural");
+        let bundle = tmp.path().join("bundle_neural");
+        write_fake_neural(&user, Some("0.47.0"));
+        write_fake_neural(&bundle, Some("0.46.0"));
+        assert_eq!(
+            select_preferred_neural_dir(&user, Some(&bundle)).as_deref(),
+            Some(user.as_path())
+        );
+
+        // Equal versions keep user dir.
+        write_fake_neural(&user, Some("0.46.0"));
+        assert_eq!(
+            select_preferred_neural_dir(&user, Some(&bundle)).as_deref(),
+            Some(user.as_path())
+        );
+
+        // Unversioned developer drop-in in user dir is never silently overridden.
+        std::fs::remove_file(user.join("version.json")).expect("rm version");
+        assert_eq!(
+            select_preferred_neural_dir(&user, Some(&bundle)).as_deref(),
+            Some(user.as_path())
+        );
     }
 }

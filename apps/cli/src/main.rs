@@ -111,6 +111,10 @@ enum Commands {
         /// Tier-2 LM interpolation weight (`0.45` => `0.55 * Tier1 + 0.45 * Tier2`).
         #[arg(long, default_value_t = 0.45)]
         tier2_alpha: f32,
+        /// Minimum top-candidate character count required to escalate to Tier-2 (`0` disables
+        /// length gating).
+        #[arg(long, default_value_t = 4)]
+        tier2_min_chars: usize,
         /// Use Route A (first-principles Pinyin-constrained autoregressive neural beam search).
         #[arg(long, default_value_t = false)]
         route_a: bool,
@@ -259,6 +263,10 @@ enum Commands {
         /// Tier-2 LM interpolation weight (`0.45` => `0.55 * Tier1 + 0.45 * Tier2`).
         #[arg(long, default_value_t = 0.45)]
         tier2_alpha: f32,
+        /// Minimum top-candidate character count required to escalate to Tier-2 (`0` disables
+        /// length gating).
+        #[arg(long, default_value_t = 4)]
+        tier2_min_chars: usize,
         /// Disable the `{的, 地, 得}` grammatical guard on Tier-2 (for ablation).
         #[arg(long, default_value_t = false)]
         tier2_no_dedide_guard: bool,
@@ -518,6 +526,7 @@ fn main() -> Result<()> {
             tier2,
             tier2_margin,
             tier2_alpha,
+            tier2_min_chars,
             route_a,
             native_metal: _native_metal,
             beam_width,
@@ -543,6 +552,7 @@ fn main() -> Result<()> {
                         chime_neural::Tier2Config {
                             margin_threshold: tier2_margin,
                             alpha: tier2_alpha,
+                            min_candidate_chars: tier2_min_chars,
                             ..chime_neural::Tier2Config::default()
                         },
                     )?;
@@ -1126,6 +1136,7 @@ fn main() -> Result<()> {
             tier2,
             tier2_margin,
             tier2_alpha,
+            tier2_min_chars,
             tier2_no_dedide_guard,
             failures_out,
             dump_cands,
@@ -1161,6 +1172,7 @@ fn main() -> Result<()> {
                         margin_threshold: tier2_margin,
                         alpha: tier2_alpha,
                         guard_de_di_de: !tier2_no_dedide_guard,
+                        min_candidate_chars: tier2_min_chars,
                         ..chime_neural::Tier2Config::default()
                     },
                 )

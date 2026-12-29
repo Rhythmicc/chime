@@ -1126,7 +1126,7 @@ fn execute_route_a_timed(
         && if ctx.reranker.has_tier2() {
             ctx.reranker.should_escalate_tier2(&out)
         } else if let Some((_, cfg)) = ctx.tier2_saved_spec.as_ref() {
-            out.len() >= 2 && (out[0].score - out[1].score) < cfg.margin_threshold
+            cfg.should_escalate_candidates(&out)
         } else {
             false
         };

@@ -1296,6 +1296,7 @@ fn e2e_1547_tier2_bidir_judge_margin_alpha_de_di_de_escalation_matrix() {
         top_k: 4,
         closure_weight: 0.25,
         guard_de_di_de: true,
+        min_candidate_chars: 0,
     };
     let mut judge = Tier2Reranker::load_dir(dir.path(), cfg).unwrap();
     assert!(judge.is_bidir_judge());
@@ -1359,6 +1360,7 @@ fn e2e_1548_tier2_causal_qwen3_alpha_and_closure_scoring_mode_matrix() {
             top_k: 3,
             closure_weight: 0.25,
             guard_de_di_de: true,
+            min_candidate_chars: 0,
         };
         let mut t2 = Tier2Reranker::load_dir(dir.path(), cfg).unwrap();
         assert!(!t2.is_bidir_judge());
@@ -1671,6 +1673,7 @@ fn e2e_1555_lifecycle_tier2_attach_rerank_trim_detach_reattach_stats() {
     // Attach Tier-2 -> escalate -> verify stats
     let cfg = Tier2Config {
         margin_threshold: 50.0,
+        min_candidate_chars: 0,
         ..Tier2Config::default()
     };
     r.attach_tier2(t2_dir.path(), cfg).unwrap();
@@ -2611,6 +2614,7 @@ fn e2e_1581_oracle_bidir_judge_delta_zero_sum_and_determinism() {
         margin_threshold: 50.0,
         top_k: 4,
         guard_de_di_de: false,
+        min_candidate_chars: 0,
         ..Tier2Config::default()
     };
     let mut j = Tier2Reranker::load_dir(dir.path(), cfg).unwrap();

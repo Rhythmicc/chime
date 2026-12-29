@@ -335,6 +335,7 @@ fn e2e_135_tier2_escalation_margin_trigger_vs_skip() {
         top_k: 4,
         closure_weight: 0.35,
         guard_de_di_de: true,
+        min_candidate_chars: 0,
     };
     assert!((close[0].score - close[1].score).abs() < cfg.margin_threshold);
 }
@@ -361,7 +362,13 @@ fn e2e_136_tier2_idle_ttl_auto_unload_and_reload() {
     std::fs::write(t2_dir.join("merges.txt"), "#version: 0.2\n").unwrap();
 
     // Tier-2 config with invalid vocab/model mismatch returns Err cleanly without crashing.
-    let res = Tier2Reranker::load_dir(&t2_dir, Tier2Config::default());
+    let res = Tier2Reranker::load_dir(
+        &t2_dir,
+        Tier2Config {
+            min_candidate_chars: 0,
+            ..Tier2Config::default()
+        },
+    );
     if let Ok(mut t2) = res {
         t2.trim_memory();
         let cands = vec![

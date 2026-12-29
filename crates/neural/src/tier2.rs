@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CompactVocab, NeuralBeamCandidate, NeuralError, ScoringMode};
 
+const fn default_min_candidate_chars() -> usize {
+    4
+}
+
 /// Configuration for confidence-gated Two-Tier local reranking.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Tier2Config {
@@ -31,6 +35,11 @@ pub struct Tier2Config {
     /// Preserve Tier-1's grammatical `{的, 地, 得}` decision when candidates differ only in those
     /// three structural particles.
     pub guard_de_di_de: bool,
+    /// Minimum character count of the top Tier-1 candidate required to escalate to Tier-2
+    /// (`clade:RES-299`: prevents out-of-distribution short-phrase / single-char queries from
+    /// triggering sentence-level Tier-2 rerankers). Set to `0` to disable length gating.
+    #[serde(default = "default_min_candidate_chars")]
+    pub min_candidate_chars: usize,
 }
 
 impl Default for Tier2Config {
@@ -41,7 +50,35 @@ impl Default for Tier2Config {
             top_k: 5,
             closure_weight: 0.25,
             guard_de_di_de: true,
+            min_candidate_chars: default_min_candidate_chars(),
         }
+    }
+}
+
+impl Tier2Config {
+    /// Returns `true` if `cands` satisfies all Tier-2 escalation gates (candidate count, minimum
+    /// top-candidate length, confidence margin, and `{的, 地, 得}` grammatical guard).
+    #[must_use]
+    pub fn should_escalate_candidates(&self, cands: &[NeuralBeamCandidate]) -> bool {
+        let k = cands.len().min(self.top_k);
+        if k < 2 {
+            return false;
+        }
+        if self.min_candidate_chars > 0 && cands[0].text.chars().count() < self.min_candidate_chars
+        {
+            return false;
+        }
+        let margin = cands[0].score - cands[1].score;
+        if !margin.is_finite() || margin >= self.margin_threshold {
+            return false;
+        }
+        if self.guard_de_di_de
+            && is_pure_de_di_de_pair(&cands[0].text, &cands[1].text)
+            && (k < 3 || cands[0].score - cands[2].score >= self.margin_threshold)
+        {
+            return false;
+        }
+        true
     }
 }
 
@@ -480,25 +517,12 @@ impl Tier2Reranker {
         (self.escalations, self.total_queries)
     }
 
-    /// Returns `true` if Tier-2 should escalate for `cands` based on the configured confidence
-    /// margin and `{的, 地, 得}` grammatical guard (microsecond CPU check, zero GPU work).
+    /// Returns `true` if Tier-2 should escalate for `cands` based on the configured length gate,
+    /// confidence margin, and `{的, 地, 得}` grammatical guard (microsecond CPU check, zero GPU
+    /// work).
     #[must_use]
     pub fn should_escalate(&self, cands: &[NeuralBeamCandidate]) -> bool {
-        let k = cands.len().min(self.config.top_k);
-        if k < 2 {
-            return false;
-        }
-        let margin = cands[0].score - cands[1].score;
-        if !margin.is_finite() || margin >= self.config.margin_threshold {
-            return false;
-        }
-        if self.config.guard_de_di_de
-            && is_pure_de_di_de_pair(&cands[0].text, &cands[1].text)
-            && (k < 3 || cands[0].score - cands[2].score >= self.config.margin_threshold)
-        {
-            return false;
-        }
-        true
+        self.config.should_escalate_candidates(cands)
     }
 
     /// Conditionally reranks `cands` in place when Tier-1's Top-1/Top-2 margin falls below
@@ -700,5 +724,44 @@ mod tests {
         assert!((deltas[0] - 1.0).abs() < 1e-6);
         assert!((deltas[1] - (-1.0)).abs() < 1e-6);
         assert!(deltas[2].abs() < 1e-6);
+    }
+
+    #[test]
+    fn min_candidate_chars_gate_blocks_short_phrases_and_migrates_legacy_json() {
+        let mk = |text: &str, score: f32| NeuralBeamCandidate {
+            text: text.to_owned(),
+            score,
+            channel_cost: 0.0,
+            lm_log_prob: score,
+            is_exact: true,
+            consumed_bytes: text.len(),
+        };
+        let cfg = Tier2Config::default();
+        assert_eq!(cfg.min_candidate_chars, 4);
+
+        // Single-char, 2-char, and 3-char narrow-margin candidates must NOT escalate by default.
+        for (a, b) in [("期", "其"), ("量化", "亮化"), ("输入法", "疏入法")] {
+            let cands = [mk(a, -2.0), mk(b, -2.1)];
+            assert!(
+                !cfg.should_escalate_candidates(&cands),
+                "expected short candidate `{a}` to stay on Tier-1"
+            );
+        }
+
+        // 4-char and longer sentence candidates MUST escalate when margin < threshold.
+        let phrase4 = [mk("端侧量化", -2.0), mk("端侧亮化", -2.1)];
+        assert!(cfg.should_escalate_candidates(&phrase4));
+
+        // Explicit `min_candidate_chars: 0` disables length gating (ablation/test override).
+        let ungated = Tier2Config {
+            min_candidate_chars: 0,
+            ..cfg
+        };
+        assert!(ungated.should_escalate_candidates(&[mk("量化", -2.0), mk("亮化", -2.1)]));
+
+        // Legacy serialized configs without `min_candidate_chars` deserialize cleanly to default 4.
+        let legacy_json = r#"{"margin_threshold":2.2,"alpha":0.45,"top_k":5,"closure_weight":0.25,"guard_de_di_de":true}"#;
+        let parsed: Tier2Config = serde_json::from_str(legacy_json).expect("legacy Tier2Config");
+        assert_eq!(parsed.min_candidate_chars, 4);
     }
 }

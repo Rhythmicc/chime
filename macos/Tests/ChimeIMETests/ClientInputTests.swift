@@ -1258,6 +1258,14 @@ final class ClientInputTests: XCTestCase {
         XCTAssertFalse(stagingDir.path.contains("/Input Methods/"))
         XCTAssertTrue(stagingDir.path.contains("/Application Support/Chime/"))
 
+        // Bundled neural semver precedence: strictly newer bundle refreshes stale user neural,
+        // while equal/newer user copies and unversioned custom drop-ins stay untouched.
+        XCTAssertTrue(ChimeUpdateManager.shouldUpgradeBundledNeural(installedVersion: "0.30.0", bundledVersion: "0.46.0"))
+        XCTAssertFalse(ChimeUpdateManager.shouldUpgradeBundledNeural(installedVersion: "0.46.0", bundledVersion: "0.46.0"))
+        XCTAssertFalse(ChimeUpdateManager.shouldUpgradeBundledNeural(installedVersion: "0.47.0", bundledVersion: "0.46.0"))
+        XCTAssertFalse(ChimeUpdateManager.shouldUpgradeBundledNeural(installedVersion: nil, bundledVersion: "0.46.0"))
+        XCTAssertFalse(ChimeUpdateManager.shouldUpgradeBundledNeural(installedVersion: "0.30.0", bundledVersion: nil))
+
         // 3. Boundary counter-example (macOS 14): when canonical plist is absent or does NOT list
         //    Chime, legacy HIToolbox ledger MUST stay completely untouched.
         XCTAssertNil(ChimeInputSourceRegistrar.sanitizeLegacyHIToolboxEnabledSources(
