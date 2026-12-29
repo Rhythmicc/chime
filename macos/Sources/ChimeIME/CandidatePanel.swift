@@ -756,19 +756,19 @@ public final class CandidatePanel: NSPanel {
                 fontSize: fontSize
             )
         )
-        // Strictly enforce single-line rendering so long sentences NEVER wrap onto 2 lines and
-        // clip vertically inside fixed-height pills.
-        label.usesSingleLineMode = true
+        // Enforce single-line truncation via `maximumNumberOfLines = 1` WITHOUT setting
+        // `usesSingleLineMode = true` or `cell?.wraps = false`, which switch AppKit's
+        // `NSTextFieldCell` into legacy single-line measurement that inflates bottom descent on
+        // mixed Latin+CJK `NSAttributedString` and shifts glyphs upward inside fixed-height pills.
         label.maximumNumberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
-        label.cell?.wraps = false
-        label.cell?.isScrollable = false
+        label.cell?.truncatesLastVisibleLine = true
         label.translatesAutoresizingMaskIntoConstraints = false
         if prioritizeFullWidth {
             label.setContentCompressionResistancePriority(.required, for: .horizontal)
             label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
             container.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        } else {
+        } else if fixedWidth != nil {
             container.setContentHuggingPriority(.defaultLow, for: .horizontal)
         }
         container.addSubview(label)
